@@ -1832,11 +1832,11 @@ body.ph-ui #view table.ph-cards tr.ph-grp > td{font-size:12.5px;font-weight:800;
    단일 HTML PWA. 데이터: localStorage stub (Firestore 어댑터는 §데이터레이어 참조).
    ================================================================================================= */
 
-const APP_VERSION = 'v0.40.42';
+const APP_VERSION = 'v0.40.43';
 /* ★ v0.31.5 — 물리 삭제 허용 마스터 컬렉션 (DB.remove 가드 · firestore.rules v4 와 1:1 동기)
    원장(records/lots/orders/plans/shipments/…)은 영구 불허 — voidDoc 마킹만. */
 const MASTER_DEL_COLS = ['items','bom','materials','workers','vendors','equipments','molds','defect_types','processes','drawings','expense_categories'];
-const APP_DATE    = '2026-12-19';
+const APP_DATE    = '2026-12-20';
 
 /* ★ v0.21.4 — 테마 (다크/라이트) · 로컬 전용 키 vela_theme · ★ v0.32.0 기본 light (디자인 리뉴얼)
    head 초기 스크립트가 <html data-theme> 이미 설정 · 여기선 토글/설정 UI 헬퍼만.
@@ -3477,12 +3477,14 @@ function _fsStartSync(fs, adapter){
   adapter._secSubbed = isStaffMode();
   const expected = cols.length;
   const seen = new Set();
+  _FS_STATE.srvCols = new Set();   // ★ v0.40.43 — 서버가 직접 답한 컬렉션 (오프라인 캐시의 빈 목록과 구분 — 「사용자 0명」 을 서버가 확인한 뒤에만 최초 등록 카드)
+  _FS_STATE.seenCols = seen;   // ★ v0.40.43 — 첫 자료가 도착한 컬렉션 (로그인 버튼을 일찍 눌렀을 때 「사용자 목록이 왔는지」 확인용)
   _FS_STATE.denied = new Set(); _FS_STATE.serverIds = {};
   let resolveRound; const round = new Promise(r => { resolveRound = r; });
   const arrived = col => {
     if(seen.has(col)) return false;
     seen.add(col);
-    if((col === 'settings' || col === 'users') && !SESSION.loggedIn && seen.size !== expected && !isStaffMode()){ try { renderGate(); renderBrandCompany(); } catch(e){} }
+    if((col === 'settings' || col === 'users') && !SESSION.loggedIn && seen.size !== expected && !isStaffMode()){ try { renderGate(true); renderBrandCompany(); } catch(e){} }
     if(seen.size === expected){
       _FS_STATE.snapshotRoundsDone++;
       if(_FS_STATE.snapshotRoundsDone === 1){
@@ -3494,7 +3496,7 @@ function _fsStartSync(fs, adapter){
       try {
         try { renderBrandCompany(); } catch(e){}   // ★ v0.38.11 — 서버 데이터 도착 → 헤더 회사명 갱신
         if(SESSION.loggedIn){ renderNav(); router(); }
-        else if(typeof renderGate === 'function' && !isStaffMode()){ renderGate(); }
+        else if(typeof renderGate === 'function' && !isStaffMode()){ renderGate(true); }
       } catch(e){ console.warn('[VELA] 스냅샷 후 리렌더 실패', e); }
     }
     return true;
@@ -3504,6 +3506,7 @@ function _fsStartSync(fs, adapter){
       const state = adapter._state;
       if(!state) return;
       if(_FS_STATE.denied && _FS_STATE.denied.has(col)) _FS_STATE.denied.delete(col);   // ★ v0.40.33 — 다시 시도한 구독이 통과
+      try { if(_FS_STATE.srvCols && !(snap.metadata && snap.metadata.fromCache)) _FS_STATE.srvCols.add(col); } catch(e){}   // ★ v0.40.43
       const isSec = typeof SEC_COLLECTIONS !== 'undefined' && SEC_COLLECTIONS.includes(col);
       if(!isSec && !state[col]) state[col] = {};
       snap.docChanges().forEach(chg => {
@@ -3524,7 +3527,7 @@ function _fsStartSync(fs, adapter){
         try {
           try { if(col === 'settings') renderBrandCompany(); } catch(e){}
           if(SESSION.loggedIn) router();
-          else if(typeof renderGate === 'function' && !isStaffMode()) renderGate();
+          else if(typeof renderGate === 'function' && !isStaffMode()) renderGate(true);
         } catch(e){}
       }
       _syncPillMark();
@@ -3545,6 +3548,8 @@ function _fsStartSync(fs, adapter){
   return round;
 }
 function _fsStopSync(adapter){
+  try { _FS_STATE.seenCols = null; _FS_STATE.srvCols = null; } catch(e){}   // ★ v0.40.43 — 구독을 끊으면 「도착함」 기록도 비움
+  try { STATS.resync(); } catch(e){}   // ★ v0.40.43 — 구독을 끊으면 업체 설정도 비워짐 → 새 라운드가 끝날 때까지 통계 보류
   (adapter._unsubs || []).forEach(u => { try { u(); } catch(e){} });
   adapter._unsubs = []; adapter._ready = false; adapter._secSubbed = false; adapter._gen = (adapter._gen || 0) + 1; adapter._retry = {};   // ★ v0.40.33 — 다시 시도 예약 무효
   const st = adapter._state; if(st) Object.keys(st).forEach(k => delete st[k]);
@@ -8353,7 +8358,7 @@ function osInputBadge(doc){
    §UI 유틸 — toast / modal / 클럭 / 아이콘
    ------------------------------------------------------------------------------------------------- */
 /* =================================================================================================
-   ★ v0.40.42 — 사용 통계(익명 · 공지) + 개선 요청 접수
+   ★ v0.40.42 — 사용 통계(공지) + 개선 요청 접수  (v0.40.43: 화면 문구에서 「익명」 을 뺌 — 기기·업체 구분 번호가 붙으므로 단정하지 않음)
    · 목적: 사용자가 어디서 막히는지 숫자로 보고 고치기 위함 · 사용자가 바라는 것을 직접 적어 보내게 함
    · 받는 곳: 통계 전용 서버(STATS_CFG) — 업무 서버(Firebase)와 별개 · 앱은 「넣기」 만 가능(읽기·고치기·지우기 불가)
    · 보내는 것: 화면별 방문 수·머문 시간 · 고정 이름 버튼의 누른 횟수 · 경고/오류 안내 횟수(글 내용 없음) · 프로그램 오류 위치
@@ -8364,6 +8369,8 @@ function osInputBadge(doc){
 const STATS_CFG = { url: 'https://uqrlacqrwpzntldvhxoi.supabase.co', key: 'sb_publishable_wzz2uZj3iR3k6K8rssCWgA_2gd33Mtw', notice: 1 };
 const STATS = (() => {
   const K_DAY = 'vela_usage_v2:', K_DEV = 'vela_usage_dev', K_FBDEV = 'vela_fb_dev', K_SEEN = 'vela_usage_notice', K_OUT = 'vela_fb_outbox', K_MINE = 'vela_fb_mine';
+  const FB_KEEP = 30, FB_WARN = 7;   // ★ v0.40.43 — 못 보낸 개선 요청(글·연락처)을 이 기기에 두는 기한(일) · 만료 며칠 전부터 알릴지
+  let needRound = 0, gen = 0;        // ★ v0.40.43 — 서버 구독을 끊은 시점의 라운드 수 · 로그인마다 바뀌는 번호(로그아웃 뒤 예약된 전송을 무효로)
   const ERR_NAMES = ['Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'URIError', 'EvalError', 'AggregateError', 'DOMException', 'SecurityError', 'NetworkError', 'AbortError', 'QuotaExceededError', 'NotAllowedError', 'InvalidStateError', 'DataCloneError', 'TimeoutError'];
   const ls = { get(k){ try { return localStorage.getItem(k); } catch(e){ return null; } }, set(k, v){ try { localStorage.setItem(k, v); return localStorage.getItem(k) === v; } catch(e){ return false; } }, del(k){ try { localStorage.removeItem(k); } catch(e){} } };   // set = 실제로 적혔는지 다시 읽어 확인
   const dayOf = ts => { const d = new Date(ts); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
@@ -8371,10 +8378,11 @@ const STATS = (() => {
   const localHost = () => { try { const h = location.hostname; return !h || h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || /\.(localhost|test)$/.test(h) || location.protocol === 'file:'; } catch(e){ return true; } };
   // 업체 설정을 읽을 수 있는 상태인가 (서버 모드 = 첫 자료가 도착한 뒤 ∧ 설정 읽기가 거부되지 않음) — 「업체가 껐는지」 를 모르는 동안에는 모으지도 보내지도 않음
   //   ★ 설정(settings) 구독이 거부·실패해도 첫 라운드는 끝난 것으로 세어지므로 라운드 수만 보면 안 됨 (GPT 검증 v0.40.42-2 [A①])
-  const cfgReady = () => { try { if(typeof _ACTIVE_ADAPTER !== 'undefined' && _ACTIVE_ADAPTER && _ACTIVE_ADAPTER.name === 'firestore') return typeof _FS_STATE !== 'undefined' && _FS_STATE.snapshotRoundsDone > 0 && !(_FS_STATE.denied && _FS_STATE.denied.has('settings')); return true; } catch(e){ return false; } };
+  const cfgReady = () => { try { if(typeof _ACTIVE_ADAPTER !== 'undefined' && _ACTIVE_ADAPTER && _ACTIVE_ADAPTER.name === 'firestore') return typeof _FS_STATE !== 'undefined' && _FS_STATE.snapshotRoundsDone > needRound && !(_FS_STATE.denied && _FS_STATE.denied.has('settings')); return true; } catch(e){ return false; } };
   const companyOff = () => { try { return !!((DB.get('settings', 'documents') || {}).stats_off); } catch(e){ return true; } };
   // 통계를 쓸 수 없는 곳: 설정을 아직 못 읽음 · 업체가 끔(가장 먼저 · 시험용 강제 스위치로도 못 넘음) · 개발·시험 주소 · 데모(예시 자료) 화면
-  const blocked = () => { try { if(!cfgReady()) return true; if(companyOff()) return true; if(window.__VELA_STATS_FORCE) return false; if(localHost()) return true; if(typeof isDemoMode === 'function' && isDemoMode() && !(typeof isTrial === 'function' && isTrial())) return true; return false; } catch(e){ return true; } };
+  //   ★ v0.40.43 — 로그인하지 않은 상태(로그아웃 뒤 포함) = 모으지도 보내지도 않음 · 서버 구독을 끊은 뒤에는 새 동기화 라운드가 끝나야 준비됨(needRound)
+  const blocked = () => { try { if(!(typeof SESSION !== 'undefined' && SESSION.loggedIn)) return true; if(!cfgReady()) return true; if(companyOff()) return true; if(window.__VELA_STATS_FORCE) return false; if(localHost()) return true; if(typeof isDemoMode === 'function' && isDemoMode() && !(typeof isTrial === 'function' && isTrial())) return true; return false; } catch(e){ return true; } };
   const seen = () => ls.get(K_SEEN) === String(STATS_CFG.notice);
   const off = () => blocked() || !seen();   // 공지를 이 기기에서 확인하기 전에는 모으지 않음 (사전 공지)
   const rnd = n => Array.from({ length: n }, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)]).join('');
@@ -8401,9 +8409,13 @@ const STATS = (() => {
   // 프로그램 오류 = 「종류@줄:칸」 만. 오류 글(메시지)은 영문이든 한글이든 보내지 않음(이름·품번이 섞일 수 있음 — GPT 검증 v0.40.42-1 [A1]) · 종류도 정해진 목록 밖이면 Other
   const err = ev => { try { const e = (ev && (ev.error || ev.reason)) || {}; const raw = String((e && e.name) || 'Error'); const nm = ERR_NAMES.includes(raw) ? raw : 'Other'; let at = ''; if(ev && ev.lineno) at = (+ev.lineno || 0) + ':' + (+ev.colno || 0); else { const m = String((e && e.stack) || '').match(/:(\d+):(\d+)\)?\s*(\n|$)/); if(m) at = m[1] + ':' + m[2]; } bump('e', nm + '@' + (/^\d+:\d+$/.test(at) ? at : '0:0')); flush(); } catch(_){} };
   // ── 보내기 ──
-  const post = (table, row) => { if(typeof fetch !== 'function') return Promise.resolve(false); let ctl = null, tm = null; try { ctl = new AbortController(); tm = setTimeout(() => { try { ctl.abort(); } catch(e){} }, 8000); } catch(e){}
+  // 보내기 결과 = { ok, net, rate } · ok: 2xx 또는 409(같은 줄이 이미 서버에 있음 — 지난번 응답만 못 받은 경우) · net: 연결 실패·시간 초과·서버 쪽 오류(5xx·408·429) = 나중에 다시 · rate: 하루 한도(서버가 400 「rate: …」) = 내일 다시 · 그 밖의 4xx = 이 줄이 거절됨
+  const postS = (table, row) => { if(typeof fetch !== 'function') return Promise.resolve({ ok: false, net: true }); let ctl = null, tm = null; try { ctl = new AbortController(); tm = setTimeout(() => { try { ctl.abort(); } catch(e){} }, 8000); } catch(e){}
     return fetch(`${STATS_CFG.url}/rest/v1/${table}`, { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: STATS_CFG.key, Authorization: 'Bearer ' + STATS_CFG.key, Prefer: 'return=minimal' }, body: JSON.stringify(row), signal: ctl ? ctl.signal : undefined, keepalive: true, credentials: 'omit', referrerPolicy: 'no-referrer' })
-      .then(r => { if(tm) clearTimeout(tm); return !!r && (r.ok || r.status === 409); }).catch(() => { if(tm) clearTimeout(tm); return false; }); };   // 409 = 같은 줄이 이미 서버에 있음(지난번 응답만 못 받은 경우) → 보낸 것으로 봄
+      .then(async r => { if(tm) clearTimeout(tm); if(!r) return { ok: false, net: true }; const st = +r.status || 0; if(r.ok || st === 409) return { ok: true }; if(!st || st >= 500 || st === 408 || st === 429) return { ok: false, net: true };
+        let rate = false; if(st === 400){ try { rate = /rate:/.test(String(typeof r.text === 'function' ? await r.text() : '')); } catch(e){} } return { ok: false, rate, st }; })
+      .catch(() => { if(tm) clearTimeout(tm); return { ok: false, net: true }; }); };
+  const post = (table, row) => postS(table, row).then(x => !!x.ok);
   const dayKeys = () => { const a = []; try { for(let i = 0; i < localStorage.length; i++){ const k = localStorage.key(i); if(k && (k.indexOf(K_DAY) === 0 || k.indexOf('vela_usage_v1:') === 0)) a.push(k); } } catch(e){} return a.sort(); };
   const myKey = k => k.indexOf(K_DAY + org() + ':') === 0;   // 지금 접속한 업체의 줄인가 — 보내기·지우기는 이 업체 것만 (다른 업체 줄은 그 업체로 접속했을 때 그 업체 설정으로 처리 — GPT 검증 v0.40.42-2 [A②])
   const purge = () => { try { cur = null; curKey = ''; dirty = false; dayKeys().forEach(k => { if(myKey(k) || k.indexOf('vela_usage_v1:') === 0) ls.del(k); }); } catch(e){} };   // 업체가 끄면 이 기기에 모아 둔 「이 업체」 숫자를 지움 (다른 업체 것은 건드리지 않음)
@@ -8426,17 +8438,35 @@ const STATS = (() => {
   const mineAll = () => { try { const a = JSON.parse(ls.get(K_MINE) || '[]'); return Array.isArray(a) ? a : []; } catch(e){ return []; } };
   const me = () => { try { return String(SESSION.userId || ''); } catch(e){ return ''; } };
   const mine = () => { const o = org(); return mineAll().filter(x => x.u === me() && x.o === o); };   // 지금 로그인한 사람이 「이 업체」 에서 이 기기로 보낸 것만 (공용 PC · 체험 회사 전환에서 남의 요청이 보이지 않게)
-  const mineSet = (rid, patch) => { const a = mineAll(); const i = a.findIndex(x => x.rid === rid); if(i >= 0){ a[i] = { ...a[i], ...patch }; ls.set(K_MINE, JSON.stringify(a.slice(-40))); } };
+  // 이력은 최근 40건만 — 단, 아직 보관함에 있는(못 보낸) 요청의 줄은 몇 건이든 남김 (소유자 정보가 사라지면 본인이 보거나 지울 수 없게 됨 — GPT 검증 v0.40.43-1 [B])
+  const mineTrim = a => { const ob = new Set(outbox().map(x => x.rid)); const done = a.filter(x => !ob.has(x.rid)); const cut = new Set(done.slice(0, Math.max(0, done.length - 40)).map(x => x.rid)); return a.filter(x => !cut.has(x.rid)); };
+  const mineSet = (rid, patch) => { const a = mineAll(); const i = a.findIndex(x => x.rid === rid); if(i >= 0){ a[i] = { ...a[i], ...patch }; ls.set(K_MINE, JSON.stringify(mineTrim(a))); } };
   const rid = () => { const d = new Date(); const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; return `R-${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${Array.from({ length: 6 }, () => A[Math.floor(Math.random() * A.length)]).join('')}`; };
   const fbToday = () => { const d = dayOf(Date.now()); return mineAll().filter(x => x.day === d).length; };
   // 이 기기 보관함에 실제로 적힌 것을 확인한 뒤에만 접수 번호를 돌려줌 · 보관함이 가득 차면(못 보낸 요청 20건) 예전 것을 밀어내지 않고 새 등록을 거절 (GPT [A3])
   const fbAdd = (kind, body, contact, screen) => { const o = outbox(); if(o.length >= 20) return { err: 'full' };
-    const r = { rid: rid(), kind, body: String(body).slice(0, 1000), contact: String(contact || '').slice(0, 80) || null, screen: safeKey(String(screen || '')) ? String(screen) : null, app_ver: APP_VERSION, edition: edition(), org: org(), dev: fbDev(), ua: ua() };
+    const r = { rid: rid(), kind, body: String(body).slice(0, 1000), contact: String(contact || '').slice(0, 80) || null, screen: safeKey(String(screen || '')) ? String(screen) : null, app_ver: APP_VERSION, edition: edition(), org: org(), dev: fbDev(), ua: ua(), ts: Date.now() };   // ts = 이 기기 보관 기한 계산용 (서버로는 보내지 않음)
     o.push(r); if(!ls.set(K_OUT, JSON.stringify(o)) || !outbox().some(x => x.rid === r.rid)) return { err: 'store' };
-    try { const m = mineAll(); m.push({ rid: r.rid, kind, day: dayOf(Date.now()), ts: Date.now(), st: 'wait', u: me(), o: r.org }); ls.set(K_MINE, JSON.stringify(m.slice(-40))); } catch(e){}
+    try { const m = mineAll(); m.push({ rid: r.rid, kind, day: dayOf(Date.now()), ts: Date.now(), st: 'wait', u: me(), o: r.org }); ls.set(K_MINE, JSON.stringify(mineTrim(m))); } catch(e){}
     return { rid: r.rid }; };
+  // ★ v0.40.43 — 못 보낸 요청의 보관 기한: 적은 날부터 30일. 지나면 글·연락처를 이 기기에서 지우고 「내가 보낸 요청」 에 「기한 지남」 으로 남김(번호·종류·날짜만)
+  const fbTs = r => { const t = +(r && r.ts) || 0; if(t > 0) return t; const m = String((r && r.rid) || '').match(/^R-(\d{2})(\d{2})(\d{2})-/); return m ? new Date(2000 + +m[1], +m[2] - 1, +m[3], 12).getTime() : 0; };   // 예전 판에서 적은 것(ts 없음) = 접수 번호의 날짜
+  const fbLeft = r => { const t = fbTs(r); return t ? Math.ceil((t + FB_KEEP * 86400000 - Date.now()) / 86400000) : FB_KEEP; };
+  const fbExpire = () => { let n = 0; try { const o = outbox(); const keep = o.filter(r => fbLeft(r) > 0); if(keep.length === o.length) return 0; if(!ls.set(K_OUT, JSON.stringify(keep))) return 0; o.forEach(r => { if(fbLeft(r) <= 0){ mineSet(r.rid, { st: 'expired' }); n++; } }); } catch(e){} return n; };
+  // 지금 로그인한 사람이 이 업체에서 적은 것 중 아직 못 보낸 것 (글 내용은 주지 않음 — fbText 로 본인 것만 따로)
+  const fbPending = () => { try { const my = new Set(mine().map(x => x.rid)); return outbox().filter(r => my.has(r.rid)).map(r => ({ rid: r.rid, kind: r.kind, left: fbLeft(r), fail: +r.fail || 0 })); } catch(e){ return []; } };
+  const fbText = id => { try { if(!mine().some(x => x.rid === id)) return null; const r = outbox().find(x => x.rid === id); return r ? { kind: r.kind, body: String(r.body || ''), contact: String(r.contact || '') } : null; } catch(e){ return null; } };
+  const fbDrop = (id, st) => { try { if(!mine().some(x => x.rid === id)) return false; const rest = outbox().filter(x => x.rid !== id); if(!ls.set(K_OUT, JSON.stringify(rest))) return false; mineSet(id, { st: st === 'replaced' ? 'replaced' : 'dropped' }); return true; } catch(e){ return false; } };
   let fbSending = false;
-  const fbSend = async () => { if(fbSending) return 0; if(localHost() && !window.__VELA_STATS_FORCE) return 0; fbSending = true; let n = 0; try { let o = outbox(); while(o.length){ const r = o[0]; const ok = await post('feedback', r); if(!ok) break; const rest = outbox().filter(x => x.rid !== r.rid); if(!ls.set(K_OUT, JSON.stringify(rest))) break; mineSet(r.rid, { st: 'sent' }); o = rest; n++; } } catch(e){} fbSending = false; return n; };
+  // 보내기: 연결 실패·하루 한도 = 거기서 멈춤(다음에 다시) · 서버가 그 줄만 거절(그 밖의 4xx) = 그 줄은 「전송 실패」 로 표시하고 다음 줄로 (한 줄 때문에 뒤의 요청이 전부 막히지 않게)
+  const fbSend = async () => { if(fbSending) return 0; if(localHost() && !window.__VELA_STATS_FORCE) return 0; fbSending = true; let n = 0; try { fbExpire(); const skip = new Set();
+      for(let guard = 0; guard < 40; guard++){ const r = outbox().find(x => !skip.has(x.rid)); if(!r) break;
+        const row = { ...r }; delete row.ts; delete row.fail;
+        const res = await postS('feedback', row);
+        if(res.ok){ const rest = outbox().filter(x => x.rid !== r.rid); if(!ls.set(K_OUT, JSON.stringify(rest))) break; mineSet(r.rid, { st: 'sent' }); n++; continue; }
+        if(res.net || res.rate) break;
+        skip.add(r.rid); const o2 = outbox(); const i = o2.findIndex(x => x.rid === r.rid); if(i >= 0){ o2[i] = { ...o2[i], fail: (+o2[i].fail || 0) + 1 }; ls.set(K_OUT, JSON.stringify(o2)); } mineSet(r.rid, { st: 'fail' }); }
+    } catch(e){} fbSending = false; return n; };
   // ── 시작 ──
   let started = false;
   const start = () => { if(started) return; started = true; try {
@@ -8446,26 +8476,33 @@ const STATS = (() => {
       window.addEventListener('pagehide', () => { try { tick(true); flush(); } catch(e){} });
       setInterval(() => { try { tick(); flush(); } catch(e){} }, 60000);
     } catch(e){} };
-  // 로그인 뒤: 업체 설정이 도착할 때까지 기다렸다가(최대 약 1분) 지난 날 숫자 + 못 보낸 개선 요청을 보냄
-  const boot = () => { try { start(); let tries = 0; const go = () => { tries++; if(!cfgReady() && tries < 7){ setTimeout(go, 10000); return; } sendDays(); fbSend(); }; setTimeout(go, 4000); } catch(e){} };
-  return { view, toast: toastCount, boot, start, off, blocked, seen, cfgReady, sendDays, purge, fbAdd, fbSend, fbToday, mine, outbox, flush, edition, org, dev, fbDev, localHost, _peek: () => { flush(); return load(); }, _reset: () => { cur = null; curKey = ''; dirty = false; lastView = ''; lastAt = 0; }, K: { K_DAY, K_DEV, K_FBDEV, K_SEEN, K_OUT, K_MINE } };
+  // 로그인 뒤: 업체 설정이 도착할 때까지 기다렸다가(최대 약 1분) 지난 날 숫자 + 못 보낸 개선 요청을 보냄 · 보관 기한이 가까운 내 요청이 있으면 알림
+  //   ★ v0.40.43 — 로그인마다 번호(gen)를 새로 받음 → 로그아웃(stop)하면 그 전에 예약된 전송은 실행되지 않음
+  const boot = () => { try { start(); const g = ++gen; let tries = 0; const go = () => { if(g !== gen) return; tries++; if(!cfgReady() && tries < 7){ setTimeout(go, 10000); return; } sendDays();
+        fbSend().then(() => { try { if(g !== gen) return; const p = fbPending().filter(x => x.left <= FB_WARN); if(p.length && typeof toast === 'function') toast(`보내지 못한 개선 요청 ${p.length}건 — ${Math.max(0, Math.min(...p.map(x => x.left)))}일 뒤 이 기기에서 지워집니다 · [✎ 개선 요청] 에서 확인`, 'warn', 6000); } catch(e){} }); };
+      setTimeout(go, 4000); } catch(e){} };
+  // 로그아웃: 그때까지 모은 숫자는 기기에 적어 두고, 예약된 전송을 무효로 · 화면 기억을 비움 (다음 사람의 머문 시간에 섞이지 않게)
+  const stop = () => { try { gen++; try { tick(true); } catch(e){} flush(); cur = null; curKey = ''; dirty = false; lastView = ''; lastAt = 0; } catch(e){} };
+  // 서버 구독을 끊었을 때(직원 계정 로그아웃·로그인 실패 뒤 정리): 메모리의 업체 설정이 비워지므로 새 동기화 라운드가 끝나기 전에는 「준비 안 됨」
+  const resync = () => { try { gen++; needRound = (typeof _FS_STATE !== 'undefined' && +_FS_STATE.snapshotRoundsDone) || 0; } catch(e){} };
+  return { view, toast: toastCount, boot, stop, resync, start, off, blocked, seen, cfgReady, sendDays, purge, fbAdd, fbSend, fbToday, fbExpire, fbPending, fbText, fbDrop, FB_KEEP, FB_WARN, mine, outbox, flush, edition, org, dev, fbDev, localHost, _peek: () => { flush(); return load(); }, _reset: () => { cur = null; curKey = ''; dirty = false; lastView = ''; lastAt = 0; needRound = 0; }, K: { K_DAY, K_DEV, K_FBDEV, K_SEEN, K_OUT, K_MINE } };
 })();
 const STATS_ITEMS_HTML = `<ul style="margin:6px 0 0;padding-left:18px;line-height:1.75;font-size:12.5px">
-  <li><b>보내는 것</b> — 화면별 방문 수·머문 시간 · 버튼을 누른 횟수 · 경고·오류 안내가 뜬 횟수(글 내용 없음) · 프로그램 오류의 종류와 코드 위치(오류 글은 보내지 않음) · 앱 버전·판·브라우저 종류·화면 크기 · 역할 구분(관리책임자/사무/현장) · 이 기기와 업체를 구분하는 번호(이름이 아닌 무작위·요약 번호)</li>
+  <li><b>보내는 것</b> — 화면별 방문 수·머문 시간 · 버튼을 누른 횟수 · 경고·오류 안내가 뜬 횟수(글 내용 없음) · 프로그램 오류의 종류와 코드 위치(오류 글은 보내지 않음) · 앱 버전·판·브라우저 종류·화면 크기 · 역할 구분(관리책임자/사무/현장) · 이 기기와 업체를 구분하는 번호(이름이 아닌 무작위·요약 번호 — 같은 기기·같은 업체의 숫자끼리는 이 번호로 이어집니다)</li>
   <li><b>보내지 않는 것</b> — 사람 이름 · 품번·LOT·수량·단가·거래처 같은 업무 자료 · 입력한 글자 · 비밀번호</li>
   <li><b>언제</b> — 이 안내를 확인한 뒤부터 모읍니다. 그날 숫자를 이 기기에 모았다가 다음 날 접속할 때 한 번 보냅니다. 보내기에 실패해도 업무에는 영향이 없습니다.</li>
   <li><b>어디로</b> — 업무 자료가 있는 서버와 분리된 통계 전용 서버. 앱은 넣기만 할 수 있고 읽을 수 없습니다.</li>
   <li><b>끄기</b> — 관리책임자가 아래 버튼으로 업체 전체의 통계를 끌 수 있습니다(이 기기에 모아 둔 숫자도 지웁니다).</li>
-  <li><b>개선 요청은 따로</b> — [✎ 개선 요청] 으로 직접 보낼 때는 적은 글·연락처(선택)와 함께 화면 이름·앱 버전·판·브라우저 종류·업체 구분 번호·요청용 기기 번호가 갑니다(통계용 번호와 다른 번호). 연락처를 적으면 누가 보냈는지 알 수 있으므로 개선 요청은 익명이 아닙니다.</li>
+  <li><b>개선 요청은 따로</b> — [✎ 개선 요청] 으로 직접 보낼 때는 적은 글·연락처(선택)와 함께 화면 이름·앱 버전·판·브라우저 종류·업체 구분 번호·요청용 기기 번호가 갑니다(통계용 번호와 다른 번호). 연락처를 적으면 누가 보냈는지 알 수 있으므로 개선 요청은 익명이 아닙니다. 인터넷이 끊겨 못 보낸 요청은 이 기기에 30일까지 두었다가 지웁니다.</li>
 </ul>`;
 // 통계 안내 창 (로그인 화면 · 도움말 · 첫 접속 공지에서 열림) — 수집 항목 전체 공개 + (관리책임자) 끄기/켜기
 function statsInfoModal(first){
   const isMgr = SESSION.loggedIn && (SESSION.role === 'manager' || SESSION.role === 'vendor');
   const offNow = (() => { try { return !!((DB.get('settings', 'documents') || {}).stats_off); } catch(e){ return false; } })();
   openModal(`
-    <h2>익명 사용 통계 안내 <button class="x" onclick="closeModal()">${ico('x')}</button></h2>
+    <h2>사용 통계 안내 <button class="x" onclick="closeModal()">${ico('x')}</button></h2>
     <div class="body">
-      <div style="font-size:13px;line-height:1.7">VELA MES 는 <b>어느 화면에서 불편한지 알아내 고치기 위해</b> 익명 사용 통계를 모읍니다. 누가 무엇을 입력했는지는 보내지 않습니다.</div>
+      <div style="font-size:13px;line-height:1.7">VELA MES 는 <b>어느 화면에서 불편한지 알아내 고치기 위해</b> 사용 통계(숫자)를 모읍니다. 이름·업무 자료·입력한 글자는 보내지 않습니다.</div>
       ${STATS_ITEMS_HTML}
       <div style="margin-top:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg2);font-size:12.5px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
         <span>지금 상태: <b id="st-now" style="color:${offNow ? 'var(--amber)' : 'var(--green)'}">${offNow ? '꺼짐 (이 업체는 통계를 보내지 않음)' : '켜짐'}</b></span>
@@ -8485,7 +8522,10 @@ function statsNoticeOnce(tries){
 function feedbackModal(screen){
   const KINDS = [['hard', '불편해요'], ['wish', '이런 기능이 있으면'], ['bug', '오류 같아요'], ['etc', '기타']];
   const KN = Object.fromEntries(KINDS);
+  try { STATS.fbExpire(); } catch(e){}
   const hist = STATS.mine().slice(-5).reverse();
+  const pend = STATS.fbPending();   // ★ v0.40.43 — 내가 적었지만 아직 못 보낸 것 (보관 기한 30일)
+  const ST = { sent: ['접수됨', 'var(--green)'], wait: ['전송 대기', 'var(--amber)'], fail: ['전송 실패', 'var(--red)'], expired: ['기한 지남 · 보내지 못함', 'var(--dim)'], dropped: ['보내지 않고 지움', 'var(--dim)'], replaced: ['고쳐서 새 번호로 보냄', 'var(--dim)'] };
   openModal(`
     <h2>개선 요청 <span style="color:var(--dim);font-size:12px;font-weight:400;margin-left:8px">불편한 점 · 바라는 기능을 적어 주세요</span> <button class="x" onclick="closeModal()">${ico('x')}</button></h2>
     <div class="body">
@@ -8497,13 +8537,22 @@ function feedbackModal(screen){
       <input id="fb-contact" maxlength="80" autocomplete="off" placeholder="비워 두어도 됩니다">
       <div style="font-size:11.5px;color:var(--sub);margin-top:8px;line-height:1.6">함께 가는 정보: 지금 화면 이름 · 앱 버전(${APP_VERSION}) · 판 · 브라우저 종류 · 업체 구분 번호 · 요청용 기기 번호(통계용과 다른 번호). 화면 캡처나 업무 자료는 붙지 않습니다.</div>
       <div id="fb-msg" style="font-size:12.5px;margin-top:8px;min-height:18px"></div>
-      ${hist.length ? `<div style="margin-top:6px;border-top:1px solid var(--line);padding-top:8px;font-size:11.5px;color:var(--sub)"><b>내가 이 기기에서 보낸 요청</b>${hist.map(h => `<div style="display:flex;gap:8px;margin-top:3px"><span class="mono">${_esc(h.rid)}</span><span style="flex:1">${_esc(KN[h.kind] || '')} · ${_esc(h.day || '')}</span><span style="color:${h.st === 'sent' ? 'var(--green)' : 'var(--amber)'}">${h.st === 'sent' ? '접수됨' : '전송 대기'}</span></div>`).join('')}</div>` : ''}
+      ${pend.length ? `<div id="fb-pend" style="margin-top:6px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:11.5px;color:var(--sub)"><div style="display:flex;gap:6px 8px;align-items:center;flex-wrap:wrap"><b style="color:var(--amber);white-space:nowrap">아직 보내지 못한 내 요청 ${pend.length}건</b><span style="flex:1 1 200px">이 기기에 ${STATS.FB_KEEP}일까지 보관 · 지나면 글·연락처를 지웁니다</span><button class="btn" type="button" id="fb-retry" style="padding:3px 10px;font-size:11.5px">지금 다시 보내기</button></div>${pend.map(q => `<div style="display:flex;gap:2px 8px;margin-top:6px;align-items:center;flex-wrap:wrap"><span class="mono">${_esc(q.rid)}</span><span style="flex:1 1 170px">${_esc(KN[q.kind] || '')} · <span style="color:${q.left <= STATS.FB_WARN ? 'var(--red)' : 'var(--sub)'}">보관 ${Math.max(0, q.left)}일 남음</span>${q.fail ? ` · <span style="color:var(--red)">서버가 받지 않음(${q.fail}회) — 글을 불러와 고쳐서 다시 보내 주세요</span>` : ''}</span><a href="#" data-fb-load="${_esc(q.rid)}" style="color:var(--cyan);white-space:nowrap">글 불러오기</a><a href="#" data-fb-drop="${_esc(q.rid)}" style="color:var(--dim);white-space:nowrap">지우기</a></div>`).join('')}</div>` : ''}
+      ${hist.length ? `<div style="margin-top:6px;border-top:1px solid var(--line);padding-top:8px;font-size:11.5px;color:var(--sub)"><b>내가 이 기기에서 보낸 요청</b>${hist.map(h => { const z = ST[h.st] || ST.wait; return `<div style="display:flex;gap:8px;margin-top:3px"><span class="mono">${_esc(h.rid)}</span><span style="flex:1">${_esc(KN[h.kind] || '')} · ${_esc(h.day || '')}</span><span style="color:${z[1]}">${z[0]}</span></div>`; }).join('')}</div>` : ''}
       <div class="actions"><button class="btn" type="button" onclick="closeModal()">닫기</button><button class="btn primary" id="fb-send" type="button">${ico('save')}보내기</button></div>
     </div>`);
-  let kind = 'hard';
+  let kind = 'hard', loadedFrom = null;   // loadedFrom = [글 불러오기] 로 입력 칸에 옮겨 온 옛 요청 번호 (새 요청이 이 기기에 저장된 뒤에만 옛 것을 지움 — GPT 검증 v0.40.43-1 [A])
   document.querySelectorAll('[data-fb-kind]').forEach(c => c.onclick = () => { kind = c.dataset.fbKind; document.querySelectorAll('[data-fb-kind]').forEach(x => x.classList.toggle('on', x === c)); });
   const body = document.getElementById('fb-body'), msg = document.getElementById('fb-msg'), btn = document.getElementById('fb-send');
   body.oninput = () => { document.getElementById('fb-cnt').textContent = `${body.value.length} / 1000`; };
+  // ★ v0.40.43 — 못 보낸 내 요청: [지금 다시 보내기] · [글 불러오기](적어 둔 글을 입력 칸으로 — 고쳐서 새로 보낼 수 있음 · 옛 것은 지움) · [지우기](보내지 않고 이 기기에서 지움)
+  const rt = document.getElementById('fb-retry');
+  if(rt) rt.onclick = () => { rt.disabled = true; msg.style.color = 'var(--sub)'; msg.textContent = '보내는 중…'; STATS.fbSend().then(n => { const left = STATS.fbPending().length; toast(left ? `보낸 것 ${n}건 · 아직 보내지 못한 것 ${left}건 (인터넷 연결 확인)` : `보낸 것 ${n}건 — 모두 접수되었습니다`, left ? 'warn' : 'ok', 4500); if(document.getElementById('fb-msg')){ closeModal(); feedbackModal(screen); } }); };
+  document.querySelectorAll('[data-fb-load]').forEach(a => a.onclick = ev => { ev.preventDefault(); const id = a.dataset.fbLoad; const t = STATS.fbText(id); if(!t){ toast('불러올 글이 없습니다 (이미 보냈거나 지워졌습니다)', 'warn'); return; }
+    if(body.value.trim() && body.value.trim() !== t.body){ msg.style.color = 'var(--amber)'; msg.textContent = '입력 칸에 적던 글이 있습니다 — 먼저 보내거나 지운 뒤 불러와 주세요'; return; }
+    body.value = t.body; document.getElementById('fb-contact').value = t.contact || ''; body.oninput(); kind = KN[t.kind] ? t.kind : 'etc'; document.querySelectorAll('[data-fb-kind]').forEach(x => x.classList.toggle('on', x.dataset.fbKind === kind));
+    loadedFrom = id; msg.style.color = 'var(--sub)'; msg.textContent = `${id} 의 글을 불러왔습니다 — 고친 뒤 [보내기] 를 누르면 새 번호로 접수되고 옛 번호는 그때 지워집니다 (보내지 않고 닫으면 옛 글이 그대로 남습니다)`; body.focus(); });
+  document.querySelectorAll('[data-fb-drop]').forEach(a => a.onclick = ev => { ev.preventDefault(); const id = a.dataset.fbDrop; if(a.dataset.sure !== '1'){ a.dataset.sure = '1'; a.textContent = '정말 지우기'; a.style.color = 'var(--red)'; return; } if(STATS.fbDrop(id)){ if(loadedFrom === id) loadedFrom = null; const row = a.parentElement; if(row) row.remove(); toast(`${id} — 보내지 않고 이 기기에서 지웠습니다`, 'ok'); } else toast('지우지 못했습니다', 'err'); });
   btn.onclick = () => {
     const t = body.value.trim();
     if(t.length < 2){ msg.style.color = 'var(--amber)'; msg.textContent = '내용을 적어 주세요'; body.focus(); return; }
@@ -8511,12 +8560,13 @@ function feedbackModal(screen){
     btn.disabled = true;
     let r = null; try { r = STATS.fbAdd(kind, t, document.getElementById('fb-contact').value.trim(), screen); } catch(e){ r = { err: 'store' }; }
     if(!r || r.err){ btn.disabled = false; msg.style.color = 'var(--red)'; msg.textContent = (r && r.err === 'full') ? '이 기기에 아직 보내지 못한 요청이 20건 쌓여 있어 더 받을 수 없습니다 — 인터넷이 연결된 뒤 다시 보내 주세요 (적은 내용은 그대로 두었습니다)' : '이 기기에 저장하지 못했습니다 (저장 공간 확인) — 접수되지 않았습니다 · 적은 내용은 그대로 두었습니다'; return; }   // 저장 실패 = 접수 번호를 주지 않고 글을 지우지 않음
+    if(loadedFrom){ try { if(STATS.fbDrop(loadedFrom, 'replaced')){ const row = document.querySelector(`[data-fb-load="${loadedFrom}"]`); if(row && row.parentElement) row.parentElement.remove(); } } catch(e){} loadedFrom = null; }   // 새 요청이 저장된 뒤에만 옛 요청을 지움
     const id = r.rid; msg.style.color = 'var(--sub)'; msg.textContent = '보내는 중…';
     STATS.fbSend().then(() => { const sent = !STATS.outbox().some(x => x.rid === id);
       if(!document.getElementById('fb-msg')) { toast(sent ? `개선 요청 접수 — ${id}` : `개선 요청을 이 기기에 보관했습니다 (${id}) — 다음 접속 때 전송`, sent ? 'ok' : 'warn', 4500); return; }
       body.value = ''; document.getElementById('fb-cnt').textContent = '0 / 1000'; btn.disabled = false;
       msg.style.color = sent ? 'var(--green)' : 'var(--amber)';
-      msg.innerHTML = sent ? `접수되었습니다 · 접수 번호 <b class="mono">${_esc(id)}</b> — 검토해서 반영하면 업데이트 안내에 이 번호를 적습니다` : `지금은 보낼 수 없어 이 기기에 보관했습니다 · 접수 번호 <b class="mono">${_esc(id)}</b> — 다음 접속 때 자동으로 보냅니다`;
+      msg.innerHTML = sent ? `접수되었습니다 · 접수 번호 <b class="mono">${_esc(id)}</b> — 검토해서 반영하면 업데이트 안내에 이 번호를 적습니다` : `지금은 보낼 수 없어 이 기기에 보관했습니다 · 접수 번호 <b class="mono">${_esc(id)}</b> — 다음 접속 때 자동으로 보냅니다 (보관 ${STATS.FB_KEEP}일)`;
     });
   };
   setTimeout(() => { try { body.focus(); } catch(e){} }, 50);
@@ -9041,7 +9091,57 @@ function _gateCiKey(){
 }
 function _gateCiRead(){ try { const v = JSON.parse(localStorage.getItem(_gateCiKey()) || 'null'); return (v && typeof v === 'object') ? v : null; } catch(e){ return null; } }
 function _gateCiWrite(co){ try { localStorage.setItem(_gateCiKey(), JSON.stringify({ name: String(co.name||''), logo: companyLogoSrc(co) })); } catch(e){} }
-function renderGate(){
+// ★ v0.40.43 — 서버 자료가 도착할 때마다 진입 화면을 다시 그리던 것(soft): 로그인 칸이 이미 있으면 이름 목록만 갱신 → 적던 이름·비밀번호·안내 글을 지우지 않음 · 「입장합니다」 카드가 떠 있으면 건드리지 않음
+//   이전: 다른 기기가 저장할 때마다(스냅샷마다) 로그인 칸을 통째로 새로 그려 적던 글자가 지워지고, 누른 [로그인] 의 안내가 사라졌음 (전체 E2E 「로그인 대기 시간 초과」 간헐 실패의 원인)
+function _gateSoftKeep(){
+  try { const box = document.getElementById('pin-box'); if(!box) return false;
+    const dl = document.getElementById('gt-names');
+    if(document.getElementById('gt-name') && dl){ dl.innerHTML = DB.all('users').filter(u => u.active === true).map(u => u.name).filter(Boolean).map(n => `<option value="${_esc(n)}">`).join(''); return true; }
+    return !!box.querySelector('.reco-card');
+  } catch(e){ return false; }
+}
+// ★ v0.40.43 — [로그인] 을 서버 자료가 오기 전에 눌렀을 때: 「이름 또는 비밀번호가 올바르지 않습니다」 로 잘못 안내하지 않고 기다림(최대 20초)
+//   기존 방식 = 사용자 목록·설정의 첫 자료 도착 · 직원 계정 방식 = 서버 연결(Firebase) 준비. 이 기기 저장·데모·체험판은 바로 통과
+async function _gateWaitServer(say){
+  try { if(!(_ACTIVE_ADAPTER && _ACTIVE_ADAPTER.name === 'firestore') || isDemoMode()) return true; } catch(e){ return true; }
+  const ok = () => { try {
+      if(_FS_STATE.initError) return true;   // 서버 연결 자체가 실패 = 기다려도 오지 않음 → 기존 안내대로
+      if(isStaffMode()) return !!(window.firebase && window.firebase.apps && window.firebase.apps.length && _ACTIVE_ADAPTER._fs);
+      const sc = _FS_STATE.seenCols; return !!(sc && sc.has('users') && sc.has('settings'));   // 지금 구독 세대에서 도착한 것만 (구독을 끊으면 비워짐 · 이전 라운드 수에 기대지 않음 — GPT 검증 v0.40.43-1 [B])
+    } catch(e){ return true; } };
+  if(ok()) return true;
+  if(say) say('서버에서 사용자 정보를 불러오는 중입니다…');
+  const t0 = Date.now();
+  while(Date.now() - t0 < 20000){ await new Promise(r => setTimeout(r, 200)); if(ok()) return true; }
+  return false;
+}
+// ★ v0.40.43 — 이름을 찾지 못했을 때의 안내: 서버 연결 실패·사용자 목록 읽기 거부가 원인이면 그대로 알림(틀린 비밀번호로 안내하지 않음) · 그 밖에는 예전 문구
+function _gateNoUserMsg(){
+  try { if(_ACTIVE_ADAPTER && _ACTIVE_ADAPTER.name === 'firestore' && !isDemoMode()){
+      if(_FS_STATE.initError) return '서버에 연결하지 못했습니다 — 인터넷 연결을 확인하고 새로고침 후 다시 시도해 주세요';
+      if(_FS_STATE.denied && _FS_STATE.denied.has('users')) return '서버가 사용자 목록 읽기를 거부했습니다 — 이 기기에서는 로그인할 수 없습니다 (관리책임자에게 문의)';
+    } } catch(e){}
+  return '이름 또는 비밀번호가 올바르지 않습니다';
+}
+// ★ v0.40.43 — 「최초 실행 · 관리책임자 등록」 카드를 보여도 되는가: 서버 방식은 **서버가 「사용자 0명」 이라고 직접 답한 뒤**에만
+//   이전: 사용자 목록이 아직 안 왔을 뿐인데(느린 연결·오프라인 캐시) 카드가 떠서, 거기서 등록하면 U-001 번호로 저장 → 서버의 기존 U-001(관리책임자)을 덮어쓸 수 있었음
+function _gateFirstRunOk(){
+  try { if(!(_ACTIVE_ADAPTER && _ACTIVE_ADAPTER.name === 'firestore') || isDemoMode()) return true; return !!(_FS_STATE.srvCols && _FS_STATE.srvCols.has('users')); } catch(e){ return false; }
+}
+// ★ v0.40.43 — 사용자 목록이 캐시에서만 온 빈 목록일 때(같은 기기 재방문 · 서버 자료가 캐시와 같으면 스냅샷이 다시 오지 않음): 서버에 한 번 직접 물어 「정말 0명」 이면 최초 등록 카드를 띄움 (GPT 검증 v0.40.43-2 [B])
+function _gateProbeUsers(){
+  try { if(!(_ACTIVE_ADAPTER && _ACTIVE_ADAPTER.name === 'firestore') || isDemoMode() || isStaffMode()) return;
+    const sc = _FS_STATE.seenCols, sv = _FS_STATE.srvCols; if(!sc || !sv || !sc.has('users') || sv.has('users') || (_FS_STATE.denied && _FS_STATE.denied.has('users'))) return;
+    if(DB.all('users').length !== 0 || _FS_STATE._probing === sv) return;
+    _FS_STATE._probing = sv; const fs = _ACTIVE_ADAPTER._fs; let tries = 0;
+    const go = () => { if(_FS_STATE.srvCols !== sv || !fs) return; tries++;
+      fs.collection('users').get({ source: 'server' }).then(q => { if(_FS_STATE.srvCols !== sv) return; let any = false; q.forEach(d => { try { if(_wipeStrip(d.data()) !== null) any = true; } catch(e){ any = true; } });
+          if(!any){ sv.add('users'); try { if(!SESSION.loggedIn) renderGate(true); } catch(e){} } })
+        .catch(() => { if(tries < 6) setTimeout(go, 10000); else if(_FS_STATE._probing === sv) _FS_STATE._probing = null; }); };
+    go();
+  } catch(e){}
+}
+function renderGate(soft){
   if(!isStaffMode()) attemptRememberedLogin();   // ★ v0.38.29 — 직원 계정 모드는 Firebase 로그인 유지가 대신함   // ★ v0.37.2 — 기억된 기기(현장 작업자) 는 토큰 검증 후 자동 진입 (users 스냅샷 도착 시 재시도됨)
   // 좌 패널 사용업체 CI·버전 표시 (★ v0.38.9 — 로고+상호+사이트 · 저장값만 · 기본값(가짜 상호) 표시 안 함 · 하나도 없으면 블록 숨김)
   const _coDoc = DB.get('settings','company');
@@ -9059,8 +9159,8 @@ function renderGate(){
   const _gst = document.getElementById('gt-store');
   if(_gst) _gst.textContent = isTrial() ? '체험판 · 이 PC 저장' : isDemoMode() ? '데모 저장소' : (_ACTIVE_ADAPTER && _ACTIVE_ADAPTER.name === 'firestore' ? '저장소 서버 DB' : '저장소 로컬 DB');
 
-  // PIN 패드는 항상 렌더
-  renderPinPad();
+  // PIN 패드 — 처음·직접 부를 때는 새로 그림 · 서버 자료 도착으로 부를 때(soft)는 적던 내용을 지키고 이름 목록만 갱신
+  if(!(soft === true && _gateSoftKeep())) renderPinPad();
 
   // 등록 카드는 users.length===0 일 때만 (단방향 가드)
   const wrap = document.querySelector('#pin-gate .gate-wrap');
@@ -9079,14 +9179,15 @@ function renderGate(){
       <div class="fr-note">복구 담당 관리자 기기만: Firebase 콘솔 › <code>devices/{이 ID}</code> = <code>{status:"approved"}</code> · <code>settings/server_rules.recovery_uid = 이 ID</code> (규칙 r16 복구 모드 — 서버가 이 기기만 저장 허용 · 직원·관리자·다른 기기 저장 거부 · 이관 뒤엔 원본 단가 저장도 거부) → 새로고침 → 로그인 → 백업 복원 · 결과의 「서버 원본 단가 0건」 확인 뒤 <code>recovery_uid</code> 비우기 + <code>devices/{이 ID}.status = "revoked"</code></div>`;
     const cp = document.getElementById('gr-copy'); if(cp) cp.onclick = () => { const v = document.getElementById('gr-uid'); try { navigator.clipboard.writeText(v.value).then(() => toast('기기 ID 복사', 'ok'), () => { v.select(); }); } catch(e){ v.select(); } };
   } else if(rec){ rec.remove(); }
-  if(DB.all('users').length === 0 && !isStaffMode() && !_denied){   // ★ v0.38.29 — 직원 계정 모드: 로그인 전엔 서버를 읽지 않으므로 최초 등록 카드 없음 (첫 관리자 = 관리자 계정 이메일 로그인)
+  _gateProbeUsers();
+  if(DB.all('users').length === 0 && !isStaffMode() && !_denied && _gateFirstRunOk()){   // ★ v0.38.29 — 직원 계정 모드: 로그인 전엔 서버를 읽지 않으므로 최초 등록 카드 없음 (첫 관리자 = 관리자 계정 이메일 로그인)
     if(!reg){
       reg = document.createElement('section');
       reg.id = 'gate-reg';
       reg.className = 'gate-reg';
       wrap.appendChild(reg);
-    }
-    renderRegisterForm();
+      renderRegisterForm();
+    } else if(!(soft === true && document.getElementById('rf-name'))) renderRegisterForm();   // ★ v0.40.43 — 자료 도착으로 다시 그릴 때(soft)는 적던 등록 내용을 지우지 않음
   } else if(reg){
     reg.remove();
   }
@@ -9132,15 +9233,32 @@ function renderRegisterForm(){
     const chk = checkPwPolicy(pw, name);
     if(!chk.ok){ showErr(chk.reason); pwEl.focus(); return; }
     if(pw !== pw2){ showErr('비밀번호 확인이 일치하지 않습니다'); pw2El.focus(); return; }
-    const id = `U-${String(DB.all('users').length + 1).padStart(3,'0')}`;
+    // ★ v0.40.43 — 서버 방식의 최초 등록 = ① 서버에 직접 물어 사용자가 한 명이라도 있으면 등록하지 않음(기존 U-001 덮어쓰기 방지) ② 고정 문서 users/U-001 을 서버 트랜잭션으로 「없을 때만 만들기」 (두 사람이 동시에 등록해도 한 명만 됨 — GPT 검증 v0.40.43-2 [A]) ③ 서버가 받아들인 뒤에만 등록 완료
+    //   서버에 못 물으면 등록하지 않음 · 「초기화됨」 표시만 남은 문서는 없는 것으로 봄
+    const srv = !!(_ACTIVE_ADAPTER && _ACTIVE_ADAPTER.name === 'firestore' && !isDemoMode());
+    const sb = document.getElementById('rf-save'); if(sb && sb.disabled) return;
+    const busy = v => { try { if(sb) sb.disabled = !!v; } catch(e){} };
     try {
+      if(srv){
+        busy(true); let any = null;
+        try { const q = await _ACTIVE_ADAPTER._fs.collection('users').get({ source: 'server' }); any = false; q.forEach(d => { try { if(_wipeStrip(d.data()) !== null) any = true; } catch(e){ any = true; } }); } catch(e){ any = null; }
+        if(any === null){ busy(false); showErr('서버에 연결되지 않아 등록할 수 없습니다 — 인터넷 연결을 확인하고 다시 눌러 주세요'); return; }
+        if(any){ busy(false); showErr('이미 등록된 사용자가 있습니다 — 새로고침한 뒤 로그인 화면에서 로그인해 주세요'); toast('이미 등록된 사용자가 있습니다 — 로그인 화면에서 로그인해 주세요', 'warn', 6000); return; }   // 안내 창(토스트)도 같이 — 사용자 목록이 도착하면 이 카드가 사라지기 때문
+      }
+      const id = srv ? 'U-001' : `U-${String(DB.all('users').length + 1).padStart(3,'0')}`;   // 서버 방식 = 고정 번호 (동시 등록이 서로 다른 번호로 갈라져 관리책임자가 둘 생기지 않게)
       const hash = await hashPassword(pw, id);
       const u = { id, name, pin: hash, role:'manager', active:true, created_at:Date.now(), last_login:null };
+      if(srv){
+        try { const fs = _ACTIVE_ADAPTER._fs, ref = fs.collection('users').doc(id);
+          await fs.runTransaction(async tx => { const d = await tx.get(ref); if(d.exists && _wipeStrip(d.data()) !== null) throw Object.assign(new Error('exists'), { velaExists: true }); tx.set(ref, u); });
+        } catch(e){ busy(false); showErr(e && e.velaExists ? '방금 다른 기기에서 관리책임자가 등록되었습니다 — 새로고침한 뒤 로그인해 주세요' : '서버에 저장하지 못했습니다 — 인터넷 연결을 확인하고 다시 눌러 주세요'); if(e && e.velaExists) toast('방금 다른 기기에서 관리책임자가 등록되었습니다 — 로그인 화면에서 로그인해 주세요', 'warn', 6000); else console.warn('[VELA] 최초 등록 서버 저장 실패', e && (e.code || e.message)); return; }
+      }
       DB.set('users', id, u);
       toast(`관리책임자 등록 완료 — ${name}`,'ok');
       document.getElementById('gate-reg')?.remove();
       showRecognition(u);
     } catch(e){
+      busy(false);
       console.error('[VELA] register admin failed', e);
       showErr('저장 실패 — 콘솔 확인');
     }
@@ -9175,7 +9293,7 @@ function renderPinPad(){
       <label class="gp-remember"${isTrial() ? ' hidden' : ''}><input type="checkbox" id="gt-remember"> 이 기기에서 자동 로그인 <span class="dim">(${isStaffMode() ? '개인 기기만 · 공용 PC·폰이면 끄기' : '현장 작업자만 · 공용 폰이면 끄기'})</span></label>
       <button type="submit" class="gp-login-btn" id="gt-login">로그인</button>
       <div class="pw-hint">${isStaffMode() ? '처음이면 관리책임자에게 받은 <b style="color:var(--cyan)">임시 비밀번호</b> · 첫 로그인 때 새 비밀번호로 변경' : '초기 비밀번호 <b style="color:var(--cyan)">000000</b> · 첫 로그인 시 새 정책으로 변경'}</div>
-      <div class="pw-hint" id="gt-stats-note" style="margin-top:8px">서비스 개선을 위해 <b>익명 사용 통계</b>를 수집합니다 (업무 자료·이름은 보내지 않음 · 로그인 뒤 안내를 확인하면 시작) · <a href="#" id="gt-stats-info" style="color:var(--cyan)">수집 항목 보기</a></div>
+      <div class="pw-hint" id="gt-stats-note" style="margin-top:8px">서비스 개선을 위해 <b>사용 통계</b>를 수집합니다 (이름·업무 자료·입력한 글자는 보내지 않음 · 로그인 뒤 안내를 확인하면 시작) · <a href="#" id="gt-stats-info" style="color:var(--cyan)">수집 항목 보기</a></div>
     </form>
     ${_ACTIVE_ADAPTER && _ACTIVE_ADAPTER.name === 'firestore' && !isDemoMode() && !isDefaultFirebaseConfig() ? `<div style="text-align:center;margin:6px 0;font-size:12px;font-weight:700;color:var(--amber);border:1px solid var(--amber);border-radius:8px;padding:6px 8px">⚠ 운영이 아닌 서버에 연결됨 — ${_esc((loadFirestoreConfig() || {}).projectId || '?')} · <a href="javascript:void(0)" id="gt-srv-reset" style="color:var(--amber)">운영 서버로 되돌리기</a></div>` : ''}
     ${!isDemoMode() && _gateDevLinks() ? `<div style="text-align:center;margin:2px 0;font-size:11px;color:var(--dim)"><a href="javascript:void(0)" id="gt-dev-login" style="color:var(--sub)">개발자 계정 (처음 등록 · 비밀번호 재설정)</a> · <a href="javascript:void(0)" id="gt-srv-test" style="color:var(--sub)">시험 서버 연결 (로그인 없이 · 이 기기만)</a></div>` : ''}
@@ -9224,12 +9342,16 @@ function renderPinPad(){
     pwEl.focus();
   };
   async function submit(){
+    if(btnEl.disabled) return;   // ★ v0.40.43 — 처리 중(서버 자료 대기 포함)에 Enter·다시 누르기로 두 번 들어오지 않게
     showErr('');
     const nameRaw = (nameEl.value || '').trim();
     const pw      = pwEl.value || '';
     if(!nameRaw){ showErr('이름을 입력하세요'); nameEl.focus(); return; }
     if(!pw){     showErr('비밀번호를 입력하세요'); pwEl.focus(); return; }
     btnEl.disabled = true;
+    // ★ v0.40.43 — 서버 자료가 아직 안 왔으면 기다림 (틀린 비밀번호로 잘못 안내하지 않음)
+    if(!(await _gateWaitServer(showErr))){ showErr('서버에 아직 연결되지 않았습니다 — 인터넷 연결을 확인하고 다시 눌러 주세요'); btnEl.disabled = false; return; }
+    showErr('');
     // ★ v0.38.29 — 직원 계정 모드: 비밀번호 확인 = Firebase 인증 서버 (앱·DB 에 검증값 0) · 「이 기기 기억」 = 로그인 유지
     if(isStaffMode()){
       try { await _staffGateLogin(nameRaw, pw, !!document.getElementById('gt-remember')?.checked); }
@@ -9254,7 +9376,7 @@ function renderPinPad(){
       }
       // 사용자 — 이름 일치 필터 후 비밀번호 검증
       const cand = DB.all('users').find(x => x.active === true && String(x.name||'').trim() === nameRaw);
-      if(!cand){ showErr('이름 또는 비밀번호가 올바르지 않습니다'); btnEl.disabled = false; return; }
+      if(!cand){ showErr(_gateNoUserMsg()); btnEl.disabled = false; return; }
       const v = await verifyPassword(pw, { stored: cand.pin, salt: cand.id });
       if(!v.match){ showErr('이름 또는 비밀번호가 올바르지 않습니다'); btnEl.disabled = false; return; }
       if(v.legacy){
@@ -9390,7 +9512,7 @@ function enterAsUser(u){
   SESSION.user    = u.name;      // ← _logs.by(746·756줄)에 실명 자동 기록
   SESSION.role    = u.role || null;
   SESSION.loggedIn = true;
-  try { STATS.boot(); setTimeout(() => statsNoticeOnce(0), 2500); } catch(e){}   // ★ v0.40.42 — 익명 사용 통계: 지난 날 숫자 전송 + 첫 접속 공지(기기마다 한 번)
+  try { STATS.boot(); setTimeout(() => statsNoticeOnce(0), 2500); } catch(e){}   // ★ v0.40.42 — 사용 통계: 지난 날 숫자 전송 + 첫 접속 공지(기기마다 한 번)
   // last_login 갱신 (DB.set 은 이전 문서와 병합)
   // ★ v0.15.4 — VENDOR 는 users 저장 금지 (last_login DB.set 스킵 가드).
   if(u.id !== 'VENDOR'){
@@ -9401,7 +9523,7 @@ function enterAsUser(u){
   // ★ v0.22.0 — DEMO 배지 노출 (데모 모드에서만)
   if(trialIsExpired() && !document.getElementById('trial-exp-ban')) document.body.insertAdjacentHTML('afterbegin', `<div id="trial-exp-ban" class="wipe-ban">체험 기간이 끝났습니다 (${_esc(trialDayDate(+trialWs().exp))}) — 보기·백업만 됩니다 · 설정 › 체험 정보에서 기간 변경 코드를 넣거나 VELA 담당자에게 문의</div>`);   // ★ v0.40.36
   const db = document.getElementById('demo-badge');
-  if(db){ db.hidden = !isDemoMode(); if(isTrial()){ db.textContent = '체험판'; db.title = '체험판 — 업무 자료는 이 PC 브라우저에만 저장 (익명 사용 통계만 전송 · v0.40.42)'; } }
+  if(db){ db.hidden = !isDemoMode(); if(isTrial()){ db.textContent = '체험판'; db.title = '체험판 — 업무 자료는 이 PC 브라우저에만 저장 (사용 통계만 전송 — 이름·업무 자료 없음)'; } }
   if(mobileEntryDefault() && !isMobileHash()) location.hash = '#m/home';
   else if(phoneEntryDefault() && !isPhoneHash() && !isMobileHash()) location.hash = '#p/home';
   else if(!isPhoneHash() && !isMobileHash() && (!location.hash || location.hash === '#')){ const lp = landingPage(); if(lp !== 'dash') location.hash = '#' + lp; }   // ★ v0.39.9 — 로그인 첫 화면 = 「내 업무」 첫 ★ 메뉴 (볼 수 있는 것 · 없으면 대시보드 · 주소에 화면이 적혀 있으면 #dash 포함 그대로 — 새로고침 때 고른 화면 유지)
@@ -9460,7 +9582,7 @@ function _trialLeftTxt(w){ const n = trialDaysLeft(w); return n < 0 ? `<b style=
 function renderTrialSetup(){
   const has = trialWsList().length;
   _trialOverlay(`<h2 style="margin:0 0 6px;font-size:20px">VELA MES 체험판 <span class="demo-badge" style="font-size:11px;vertical-align:middle">체험판</span></h2>
-    <div style="font-size:12.5px;color:var(--sub);line-height:1.7;margin-bottom:12px">받으신 <b>체험 코드</b>로 시작합니다. 자료는 <b>이 PC 의 이 브라우저에만</b> 저장되고 서버로 보내지지 않습니다(화면 사용 횟수 같은 익명 통계만 보냅니다 — 로그인 화면의 「수집 항목 보기」). 같은 PC 를 여러 회사가 써도 코드마다 따로 저장되고, 들어올 때 회사를 고른 뒤 <b>이름 + 비밀번호</b>로 로그인합니다.</div>
+    <div style="font-size:12.5px;color:var(--sub);line-height:1.7;margin-bottom:12px">받으신 <b>체험 코드</b>로 시작합니다. 자료는 <b>이 PC 의 이 브라우저에만</b> 저장되고 서버로 보내지지 않습니다(화면 사용 횟수 같은 사용 통계만 보냅니다 — 이름·업무 자료 없음 · 로그인 화면의 「수집 항목 보기」). 같은 PC 를 여러 회사가 써도 코드마다 따로 저장되고, 들어올 때 회사를 고른 뒤 <b>이름 + 비밀번호</b>로 로그인합니다.</div>
     <div style="display:flex;flex-direction:column;gap:10px">
       <div><label>체험 코드</label><input id="ts-code" maxlength="20" placeholder="예: VT-AB3CD-EFGH23" style="text-transform:uppercase;letter-spacing:.5px" autocomplete="off"></div>
       <div class="grid g2"><div><label>회사명</label><input id="ts-co" maxlength="40" placeholder="예: ○○정밀"></div><div><label>업종 <span style="color:var(--dim);font-weight:400">(직접 적기)</span></label><input id="ts-ind" maxlength="40" placeholder="예: 소재 절단·가공"></div></div>
@@ -9537,7 +9659,7 @@ function _trialCard(){
   return `<div class="card set-ed" style="border:1px solid rgba(251,191,36,.4);background:rgba(251,191,36,.06)">
     <h3><span class="demo-badge" style="margin-right:6px">체험판</span>체험 정보 <span class="tag">코드 ${_esc(w.code || '')}</span></h3>
     <div style="font-size:12.5px;line-height:1.8;margin-bottom:6px"><b>${_esc(w.company || getCompany().name || '')}</b> ${_esc(w.industry || '')} · ${w.mode === 'sample' ? '예시 데이터로 시작' : '빈 상태로 시작'}${w.created ? ' · 시작 ' + fmtDate(w.created) : ''}<br>기간: ${_trialLeftTxt(w)}</div>
-    <div style="font-size:12px;color:var(--sub);line-height:1.7;margin-bottom:10px">자료는 <b>이 PC 의 이 브라우저에만</b> 저장됩니다 (업무 자료는 서버로 보내지 않음 · 익명 사용 통계만 전송 · 다른 PC·다른 회사와 섞이지 않음). 브라우저 기록을 지우면 사라지므로 <b>백업 파일</b>을 자주 보관하세요 — 정식 도입 때 이 파일로 옮깁니다. 잠긴 기능은 정식과 똑같이 잠겨 있습니다.</div>
+    <div style="font-size:12px;color:var(--sub);line-height:1.7;margin-bottom:10px">자료는 <b>이 PC 의 이 브라우저에만</b> 저장됩니다 (업무 자료는 서버로 보내지 않음 · 사용 통계만 전송 · 다른 PC·다른 회사와 섞이지 않음). 브라우저 기록을 지우면 사라지므로 <b>백업 파일</b>을 자주 보관하세요 — 정식 도입 때 이 파일로 옮깁니다. 잠긴 기능은 정식과 똑같이 잠겨 있습니다.</div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn primary" id="btn-trial-backup">${ico('save')}백업 파일 내려받기</button><input id="trial-vx" placeholder="기간 변경 코드 VX-…" style="max-width:200px;text-transform:uppercase"><button class="btn" id="btn-trial-vx">기간 변경</button><button class="btn" id="btn-trial-switch">회사 바꾸기</button>${trialIsExpired() ? '' : `<label class="btn" style="cursor:pointer" title="이 체험 회사의 백업 파일만 · 지금 자료를 파일 내용으로 바꿈">${ico('refresh')}백업 파일로 복원<input id="trial-import" type="file" accept=".json" style="display:none"></label><button class="btn" id="btn-trial-restart">${ico('refresh')}이 체험 지우기</button>`}</div>
   </div>`;
 }
@@ -9967,7 +10089,7 @@ function router(){
   const page = PAGES.find(p=>p.id===id && flags[p.flag]) || PAGES.find(p=>flags[p.flag]);
   if(!page){ document.getElementById('view').innerHTML='<div class="card">사용 가능한 화면이 없습니다.</div>'; return; }
   setActive(page.id);
-  try { STATS.view(page.id); _fbFab(false); } catch(e){}   // ★ v0.40.42 화면 방문 수(익명 통계)
+  try { STATS.view(page.id); _fbFab(false); } catch(e){}   // ★ v0.40.42 화면 방문 수(사용 통계)
   const fn = VIEWS[page.id];
   if(!fn){ document.getElementById('view').innerHTML='<div class="card">미구현</div>'; return; }
   fn();
@@ -10642,6 +10764,7 @@ function openStaffSelfPwChange(){
   };
 }
 function doLogoutNow(){
+  try { STATS.stop(); } catch(e){}   // ★ v0.40.43 — 로그아웃 = 예약된 통계 전송 무효 · 로그인 전에는 모으지도 보내지도 않음
   if(isStaffMode()){ staffLogout(true, true); return; }   // ★ v0.38.29 — 직원 계정 모드: Firebase 로그아웃 + 관리자 인증 해제 + 서버 구독 해제·메모리 비움
   clearRememberedLogin();   // ★ v0.37.2 — 명시적 로그아웃 = 이 기기 자동 로그인도 해제 (서버 해시는 관리자 [기기 해제] 또는 다음 로그인 때 교체)
   SESSION.userId  = null;
@@ -22410,8 +22533,8 @@ const HELP_SECTIONS = [
 <li><b>[보기 설정]</b> = 표의 열 숨기기·순서·정렬 · <b>[엑셀]</b> = 지금 보이는 목록 내려받기 · 검색 칸 = 품번·LOT·거래처 등으로 찾기.</li>
 <li><b>취소는 삭제가 아닙니다</b> — 「취소」 표시와 사유·이력이 남습니다 (변경 이력에서 누가·언제·무엇을 확인). 잘못 넣은 수량은 대부분 취소 후 다시 등록합니다.</li>
 <li>입력 창은 <b>Esc</b> 로 닫고, 저장하지 않은 내용이 있으면 닫기 전에 확인을 묻습니다.</li></ul>
-<h4>개선 요청 · 익명 사용 통계 (v0.40.42)</h4><ul><li><b>[✎ 개선 요청]</b> — 모든 화면 위쪽(폰·현장 화면은 왼쪽 아래)에 있습니다. 불편한 점·바라는 기능·오류를 직접 적어 보내면 접수 번호가 나옵니다. 인터넷이 끊겨 있으면 이 기기에 두었다가 다음 접속 때 보냅니다. 업무 자료나 개인 정보는 적지 마세요.</li>
-<li><b>익명 사용 통계</b> — 어느 화면에서 불편한지 알아내 고치기 위해 숫자만 모읍니다. <a href="#" onclick="statsInfoModal(false);return false" style="color:var(--cyan)">수집 항목 전체 보기 · 끄기</a></li></ul>
+<h4>개선 요청 · 사용 통계 (v0.40.42)</h4><ul><li><b>[✎ 개선 요청]</b> — 모든 화면 위쪽(폰·현장 화면은 왼쪽 아래)에 있습니다. 불편한 점·바라는 기능·오류를 직접 적어 보내면 접수 번호가 나옵니다. 인터넷이 끊겨 있으면 이 기기에 두었다가 다음 접속 때 보냅니다(30일까지 보관 · 같은 창에서 [지금 다시 보내기]·[글 불러오기]·[지우기] — v0.40.43). 업무 자료나 개인 정보는 적지 마세요.</li>
+<li><b>사용 통계</b> — 어느 화면에서 불편한지 알아내 고치기 위해 숫자만 모읍니다(이름·업무 자료·입력한 글자는 보내지 않음). <a href="#" onclick="statsInfoModal(false);return false" style="color:var(--cyan)">수집 항목 전체 보기 · 끄기</a></li></ul>
 ${STATS_ITEMS_HTML}`},
 { id:'flow', t:'업무 흐름 한눈에', pages:[], b:`
 <ol><li><b>수주</b> — 고객사 주문(품번·수량·납기)을 등록합니다.</li>
