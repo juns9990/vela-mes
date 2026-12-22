@@ -1814,11 +1814,11 @@ body.ph-ui #view table.ph-cards tr.ph-grp > td{font-size:12.5px;font-weight:800;
    단일 HTML PWA. 데이터: localStorage stub (Firestore 어댑터는 §데이터레이어 참조).
    ================================================================================================= */
 
-const APP_VERSION = 'v0.40.32';
+const APP_VERSION = 'v0.40.32.1';   // ★ 2026-12-21 정식 보안 수정판 = v0.40.32 + 「최초 실행 · 관리책임자 등록」 카드 보호만 (v0.40.43 에서 이식 · 그 밖은 v0.40.32 그대로)
 /* ★ v0.31.5 — 물리 삭제 허용 마스터 컬렉션 (DB.remove 가드 · firestore.rules v4 와 1:1 동기)
    원장(records/lots/orders/plans/shipments/…)은 영구 불허 — voidDoc 마킹만. */
 const MASTER_DEL_COLS = ['items','bom','materials','workers','vendors','equipments','molds','defect_types','processes','drawings','expense_categories'];
-const APP_DATE    = '2026-11-10';
+const APP_DATE    = '2026-12-21';
 
 /* ★ v0.21.4 — 테마 (다크/라이트) · 로컬 전용 키 vela_theme · ★ v0.32.0 기본 light (디자인 리뉴얼)
    head 초기 스크립트가 <html data-theme> 이미 설정 · 여기선 토글/설정 UI 헬퍼만.
@@ -3387,6 +3387,8 @@ function _fsStartSync(fs, adapter){
   adapter._secSubbed = isStaffMode();
   const expected = cols.length;
   const seen = new Set();
+  _FS_STATE.srvCols = new Set();   // ★ v0.40.32.1 — 서버가 직접 답한 컬렉션 (오프라인 캐시의 빈 목록과 구분 — 「사용자 0명」 을 서버가 확인한 뒤에만 최초 등록 카드)
+  _FS_STATE.seenCols = seen;       // ★ v0.40.32.1 — 첫 자료가 도착한 컬렉션
   _FS_STATE.denied = new Set(); _FS_STATE.serverIds = {};
   let resolveRound; const round = new Promise(r => { resolveRound = r; });
   const arrived = col => {
@@ -3413,6 +3415,7 @@ function _fsStartSync(fs, adapter){
     const un = fs.collection(col).onSnapshot(snap => {
       const state = adapter._state;
       if(!state) return;
+      try { if(_FS_STATE.srvCols && !(snap.metadata && snap.metadata.fromCache)) _FS_STATE.srvCols.add(col); } catch(e){}   // ★ v0.40.32.1
       const isSec = typeof SEC_COLLECTIONS !== 'undefined' && SEC_COLLECTIONS.includes(col);
       if(!isSec && !state[col]) state[col] = {};
       snap.docChanges().forEach(chg => {
@@ -3451,6 +3454,7 @@ function _fsStartSync(fs, adapter){
   return round;
 }
 function _fsStopSync(adapter){
+  try { _FS_STATE.seenCols = null; _FS_STATE.srvCols = null; } catch(e){}   // ★ v0.40.32.1 — 구독을 끊으면 「도착함」 기록도 비움
   (adapter._unsubs || []).forEach(u => { try { u(); } catch(e){} });
   adapter._unsubs = []; adapter._ready = false; adapter._secSubbed = false;
   const st = adapter._state; if(st) Object.keys(st).forEach(k => delete st[k]);
@@ -8716,6 +8720,24 @@ function _gateCiKey(){
 }
 function _gateCiRead(){ try { const v = JSON.parse(localStorage.getItem(_gateCiKey()) || 'null'); return (v && typeof v === 'object') ? v : null; } catch(e){ return null; } }
 function _gateCiWrite(co){ try { localStorage.setItem(_gateCiKey(), JSON.stringify({ name: String(co.name||''), logo: companyLogoSrc(co) })); } catch(e){} }
+// ★ v0.40.32.1 (v0.40.43 에서 이식) — 「최초 실행 · 관리책임자 등록」 카드를 보여도 되는가: 서버 방식은 **서버가 「사용자 0명」 이라고 직접 답한 뒤**에만
+//   이전: 사용자 목록이 아직 안 왔을 뿐인데(느린 연결·오프라인 캐시) 카드가 떠서, 거기서 등록하면 U-001 번호로 저장 → 서버의 기존 U-001(관리책임자)을 덮어쓸 수 있었음
+function _gateFirstRunOk(){
+  try { if(!(_ACTIVE_ADAPTER && _ACTIVE_ADAPTER.name === 'firestore') || isDemoMode()) return true; return !!(_FS_STATE.srvCols && _FS_STATE.srvCols.has('users')); } catch(e){ return false; }
+}
+// 사용자 목록이 캐시에서만 온 빈 목록일 때(같은 기기 재방문 · 서버 자료가 캐시와 같으면 스냅샷이 다시 오지 않음): 서버에 한 번 직접 물어 「정말 0명」 이면 최초 등록 카드를 띄움
+function _gateProbeUsers(){
+  try { if(!(_ACTIVE_ADAPTER && _ACTIVE_ADAPTER.name === 'firestore') || isDemoMode() || isStaffMode()) return;
+    const sc = _FS_STATE.seenCols, sv = _FS_STATE.srvCols; if(!sc || !sv || !sc.has('users') || sv.has('users') || (_FS_STATE.denied && _FS_STATE.denied.has('users'))) return;
+    if(DB.all('users').length !== 0 || _FS_STATE._probing === sv) return;
+    _FS_STATE._probing = sv; const fs = _ACTIVE_ADAPTER._fs; let tries = 0;
+    const go = () => { if(_FS_STATE.srvCols !== sv || !fs) return; tries++;
+      fs.collection('users').get({ source: 'server' }).then(q => { if(_FS_STATE.srvCols !== sv) return; let any = false; q.forEach(d => { try { if(_wipeStrip(d.data()) !== null) any = true; } catch(e){ any = true; } });
+          if(!any){ sv.add('users'); try { if(!SESSION.loggedIn) renderGate(); } catch(e){} } })
+        .catch(() => { if(tries < 6) setTimeout(go, 10000); else if(_FS_STATE._probing === sv) _FS_STATE._probing = null; }); };
+    go();
+  } catch(e){}
+}
 function renderGate(){
   if(!isStaffMode()) attemptRememberedLogin();   // ★ v0.38.29 — 직원 계정 모드는 Firebase 로그인 유지가 대신함   // ★ v0.37.2 — 기억된 기기(현장 작업자) 는 토큰 검증 후 자동 진입 (users 스냅샷 도착 시 재시도됨)
   // 좌 패널 사용업체 CI·버전 표시 (★ v0.38.9 — 로고+상호+사이트 · 저장값만 · 기본값(가짜 상호) 표시 안 함 · 하나도 없으면 블록 숨김)
@@ -8754,14 +8776,15 @@ function renderGate(){
       <div class="fr-note">복구 담당 관리자 기기만: Firebase 콘솔 › <code>devices/{이 ID}</code> = <code>{status:"approved"}</code> · <code>settings/server_rules.recovery_uid = 이 ID</code> (규칙 r16 복구 모드 — 서버가 이 기기만 저장 허용 · 직원·관리자·다른 기기 저장 거부 · 이관 뒤엔 원본 단가 저장도 거부) → 새로고침 → 로그인 → 백업 복원 · 결과의 「서버 원본 단가 0건」 확인 뒤 <code>recovery_uid</code> 비우기 + <code>devices/{이 ID}.status = "revoked"</code></div>`;
     const cp = document.getElementById('gr-copy'); if(cp) cp.onclick = () => { const v = document.getElementById('gr-uid'); try { navigator.clipboard.writeText(v.value).then(() => toast('기기 ID 복사', 'ok'), () => { v.select(); }); } catch(e){ v.select(); } };
   } else if(rec){ rec.remove(); }
-  if(DB.all('users').length === 0 && !isStaffMode() && !_denied){   // ★ v0.38.29 — 직원 계정 모드: 로그인 전엔 서버를 읽지 않으므로 최초 등록 카드 없음 (첫 관리자 = 관리자 계정 이메일 로그인)
+  _gateProbeUsers();   // ★ v0.40.32.1
+  if(DB.all('users').length === 0 && !isStaffMode() && !_denied && _gateFirstRunOk()){   // ★ v0.38.29 — 직원 계정 모드: 로그인 전엔 서버를 읽지 않으므로 최초 등록 카드 없음 (첫 관리자 = 관리자 계정 이메일 로그인)
     if(!reg){
       reg = document.createElement('section');
       reg.id = 'gate-reg';
       reg.className = 'gate-reg';
       wrap.appendChild(reg);
-    }
-    renderRegisterForm();
+      renderRegisterForm();
+    } else if(!document.getElementById('rf-name')) renderRegisterForm();   // ★ v0.40.32.1 — 자료 도착으로 다시 그릴 때 적던 등록 내용을 지우지 않음
   } else if(reg){
     reg.remove();
   }
@@ -8807,15 +8830,32 @@ function renderRegisterForm(){
     const chk = checkPwPolicy(pw, name);
     if(!chk.ok){ showErr(chk.reason); pwEl.focus(); return; }
     if(pw !== pw2){ showErr('비밀번호 확인이 일치하지 않습니다'); pw2El.focus(); return; }
-    const id = `U-${String(DB.all('users').length + 1).padStart(3,'0')}`;
+    // ★ v0.40.32.1 (v0.40.43 에서 이식) — 서버 방식의 최초 등록 = ① 서버에 직접 물어 사용자가 한 명이라도 있으면 등록하지 않음(기존 U-001 덮어쓰기 방지) ② 고정 문서 users/U-001 을 서버 트랜잭션으로 「없을 때만 만들기」 (두 사람이 동시에 등록해도 한 명만 됨) ③ 서버가 받아들인 뒤에만 등록 완료
+    //   서버에 못 물으면 등록하지 않음 · 「초기화됨」 표시만 남은 문서는 없는 것으로 봄
+    const srv = !!(_ACTIVE_ADAPTER && _ACTIVE_ADAPTER.name === 'firestore' && !isDemoMode());
+    const sb = document.getElementById('rf-save'); if(sb && sb.disabled) return;
+    const busy = v => { try { if(sb) sb.disabled = !!v; } catch(e){} };
     try {
+      if(srv){
+        busy(true); let any = null;
+        try { const q = await _ACTIVE_ADAPTER._fs.collection('users').get({ source: 'server' }); any = false; q.forEach(d => { try { if(_wipeStrip(d.data()) !== null) any = true; } catch(e){ any = true; } }); } catch(e){ any = null; }
+        if(any === null){ busy(false); showErr('서버에 연결되지 않아 등록할 수 없습니다 — 인터넷 연결을 확인하고 다시 눌러 주세요'); return; }
+        if(any){ busy(false); showErr('이미 등록된 사용자가 있습니다 — 새로고침한 뒤 로그인 화면에서 로그인해 주세요'); toast('이미 등록된 사용자가 있습니다 — 로그인 화면에서 로그인해 주세요', 'warn', 6000); return; }
+      }
+      const id = srv ? 'U-001' : `U-${String(DB.all('users').length + 1).padStart(3,'0')}`;   // 서버 방식 = 고정 번호 (동시 등록이 서로 다른 번호로 갈라져 관리책임자가 둘 생기지 않게)
       const hash = await hashPassword(pw, id);
       const u = { id, name, pin: hash, role:'manager', active:true, created_at:Date.now(), last_login:null };
+      if(srv){
+        try { const fs = _ACTIVE_ADAPTER._fs, ref = fs.collection('users').doc(id);
+          await fs.runTransaction(async tx => { const d = await tx.get(ref); if(d.exists && _wipeStrip(d.data()) !== null) throw Object.assign(new Error('exists'), { velaExists: true }); tx.set(ref, u); });
+        } catch(e){ busy(false); showErr(e && e.velaExists ? '방금 다른 기기에서 관리책임자가 등록되었습니다 — 새로고침한 뒤 로그인해 주세요' : '서버에 저장하지 못했습니다 — 인터넷 연결을 확인하고 다시 눌러 주세요'); if(e && e.velaExists) toast('방금 다른 기기에서 관리책임자가 등록되었습니다 — 로그인 화면에서 로그인해 주세요', 'warn', 6000); else console.warn('[VELA] 최초 등록 서버 저장 실패', e && (e.code || e.message)); return; }
+      }
       DB.set('users', id, u);
       toast(`관리책임자 등록 완료 — ${name}`,'ok');
       document.getElementById('gate-reg')?.remove();
       showRecognition(u);
     } catch(e){
+      busy(false);
       console.error('[VELA] register admin failed', e);
       showErr('저장 실패 — 콘솔 확인');
     }
