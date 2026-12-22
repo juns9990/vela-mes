@@ -1832,11 +1832,11 @@ body.ph-ui #view table.ph-cards tr.ph-grp > td{font-size:12.5px;font-weight:800;
    단일 HTML PWA. 데이터: localStorage stub (Firestore 어댑터는 §데이터레이어 참조).
    ================================================================================================= */
 
-const APP_VERSION = 'v0.40.44';
+const APP_VERSION = 'v0.40.45';
 /* ★ v0.31.5 — 물리 삭제 허용 마스터 컬렉션 (DB.remove 가드 · firestore.rules v4 와 1:1 동기)
    원장(records/lots/orders/plans/shipments/…)은 영구 불허 — voidDoc 마킹만. */
 const MASTER_DEL_COLS = ['items','bom','materials','workers','vendors','equipments','molds','defect_types','processes','drawings','expense_categories'];
-const APP_DATE    = '2026-12-22';
+const APP_DATE    = '2026-12-23';
 
 /* ★ v0.21.4 — 테마 (다크/라이트) · 로컬 전용 키 vela_theme · ★ v0.32.0 기본 light (디자인 리뉴얼)
    head 초기 스크립트가 <html data-theme> 이미 설정 · 여기선 토글/설정 UI 헬퍼만.
@@ -21390,6 +21390,19 @@ const V3210 = { pageW:210, pageH:297, cellW:99.06, cellH:93.11, cols:2, rows:3, 
 // 실제 인쇄창 오픈 — orient 있을 때만 @page size 를 A4 <orient> 로 주입 (브라우저 대화상자에서 재조정 가능)
 /* ★ v0.38.3 — 출력물 하단 「VELA SYSTEM」 옆에 생성 버전 표기 (어느 버전으로 뽑은 문서인지 종이에서 바로 확인 · 사용자 출력 잘림 재현 혼선 방지) */
 function _stampPrintVersion(html){ return String(html||'').replace(/>VELA SYSTEM<\/span>/g, `>VELA SYSTEM · ${APP_VERSION}</span>`); }
+/* ★ v0.40.45 — 거래명세서 「포장내역」 의 포장 수 = 몫 + 나머지 (이전: 올림 → 950개 출하 · 실제 포장수량 200 이 「200 ea × 5포장」(= 1,000개)로 찍힘 · 주간 GPT 결함 검토 3번)
+   돌려주는 값 = { pkg, full(가득 찬 포장 수), rem(남은 수량 · 0 이면 없음) } · 출하수량이나 포장수량이 없으면 null(「—」)
+   소수 포장수량(정정으로 2.5 등)도 합이 출하수량과 같게 — 나머지는 소수 6자리에서 정리 · 몫에 여유값을 더하지 않고(GPT 검증 1차 [B] — 10억 ÷ 10억1 이 1포장이 되던 것) 나머지가 포장수량 이상으로 나온 때만 몫을 1 올림(0.3 ÷ 0.1 = 2.99…) */
+function _txPackPlan(qty, pkg){
+  qty = +qty; pkg = +pkg;
+  if(!isFinite(qty) || !isFinite(pkg) || !(qty > 0) || !(pkg > 0)) return null;
+  const r6 = v => Math.round(v * 1e6) / 1e6;
+  let full = Math.floor(qty / pkg), rem = r6(qty - full * pkg);
+  if(rem >= pkg){ full += 1; rem = r6(qty - full * pkg); }
+  if(!(rem > 0)) rem = 0;
+  return { pkg, full, rem };
+}
+const _txN6 = v => (+v).toLocaleString(undefined, { maximumFractionDigits: 6 });   // 포장내역 숫자 = 소수 6자리까지(기본 3자리 반올림이면 2.5004 가 2.5 로 보여 합이 어긋남 · 같은 검증 [B])
 /* ★ v0.38.23 — 인쇄물 칸 글자 자동 맞춤 1벌 (사용자 요청: 거래명세서 글자 크기 자동 · 줄바꿈 금지)
    대상 = sel 로 지정한 칸(white-space:nowrap 전제) · 칸 폭을 넘으면 0.5px 씩 줄임(최소 6px) · 인라인 !important 로 인쇄용 글자 크기 규칙보다 우선
    인쇄 폭(A4 − 여백 ≈ 695px)이 화면 폭(706px)보다 약간 좁아 4% 여유를 둔다 · 인쇄창·PDF 공용(문서 객체만 받음) */
@@ -22224,8 +22237,11 @@ ${pg.gp.slip ? R.map(r => `<tr><td class="b">${_esc(r.lt.itemCode||'')} ${_esc(r
 
   /* ===== ⑥ 거래명세서 (form-tx.html) — A4, 공급자/공급받는자 보관용 2장 ===== */
   tx(shipmentIds){
-    const ships = (shipmentIds||[]).map(id=>DB.get('shipments', id)).filter(Boolean);
-    if(!ships.length){ toast('출력할 출하 없음','warn'); return; }
+    // ★ v0.40.45 (GPT 검증 1차 [A]) — 취소된 출하는 명세서·합계에 넣지 않음: DB.get 은 취소 줄도 돌려줌(목록을 그린 뒤·체크한 뒤 다른 기기에서 취소된 줄이 넘어올 수 있음)
+    const _picked = (shipmentIds||[]).map(id=>DB.get('shipments', id)).filter(Boolean);
+    const ships = _picked.filter(sh => !sh.void);
+    if(!ships.length){ toast(_picked.length ? '선택한 출하가 취소되어 발행할 것이 없습니다' : '출력할 출하 없음','warn'); return; }
+    if(ships.length < _picked.length) toast(`취소된 출하 ${_picked.length - ships.length}건은 빼고 발행합니다`, 'warn', 4000);
     // ★ v0.40.38 (GPT 검증 2차 높음) — QR 출하 전표 줄이 섞여 있으면: 닫지 않은 전표 = 발행 안 함 · 전표는 통째로(고르지 않은 같은 전표 줄도 포함)
     const _txIds = [...new Set(ships.filter(x => x.tx_id).map(x => x.tx_id))];
     if(_txIds.length){
@@ -22252,6 +22268,7 @@ ${pg.gp.slip ? R.map(r => `<tr><td class="b">${_esc(r.lt.itemCode||'')} ${_esc(r
       let total = 0;
       // ★ v0.38.24 — 8컬럼: 품번 | 품명 | LOT | 수량 | 단가 | 공급가액 | 포장내역 | 파렛트 (사용자 요청: 포장·파렛트 맨 뒤) · (구) v0.16.23 7컬럼
       //              규격 컬럼 제거(폭 확보) · 포장내역 = "N ea × M포장"(pack_qty_actual 있을 때만)
+      // ★ v0.40.45 — 포장 수 = 몫(_txPackPlan) · 나머지는 둘째 줄 「+ 150 ea」(한 줄로 이으면 글자 맞춤이 표 전체 글자를 12px → 7px 로 줄임 · 실측) · 출하수량 < 포장수량 = 「150 ea × 1포장」
       //              수량 밑 소자 제거(포장내역 컬럼과 중복 방지)
       const dash = '<span style="color:#bbb">—</span>';
       const lineRows = group.ships.map(({sh, so})=>{
@@ -22260,9 +22277,10 @@ ${pg.gp.slip ? R.map(r => `<tr><td class="b">${_esc(r.lt.itemCode||'')} ${_esc(r
         const amt = (sh.qty||0) * price;
         total += amt;
         const pkg = (sh.pack_qty_actual!=null && +sh.pack_qty_actual>0) ? +sh.pack_qty_actual : null;
-        const pkgCell = (pkg && (sh.qty||0)>0)
-          ? `${pkg.toLocaleString()} ea × ${Math.ceil((sh.qty||0)/pkg).toLocaleString()}포장`
-          : dash;
+        const pp = pkg ? _txPackPlan(sh.qty, pkg) : null;
+        const pkgCell = !pp ? dash
+          : pp.full < 1 ? `${_txN6(pp.rem)} ea × 1포장`
+          : `${_txN6(pkg)} ea × ${pp.full.toLocaleString()}포장` + (pp.rem > 0 ? `<br>+ ${_txN6(pp.rem)} ea` : '');
         const lotCell  = sh.plot_no ? `<b class="mono">${_esc(sh.plot_no)}</b>` : dash;
         const pltCell  = (sh.pallets!=null && +sh.pallets>0) ? `${(+sh.pallets).toLocaleString()} PLT` : dash;
         return `<tr>
