@@ -1832,11 +1832,11 @@ body.ph-ui #view table.ph-cards tr.ph-grp > td{font-size:12.5px;font-weight:800;
    단일 HTML PWA. 데이터: localStorage stub (Firestore 어댑터는 §데이터레이어 참조).
    ================================================================================================= */
 
-const APP_VERSION = 'v0.40.45';
+const APP_VERSION = 'v0.40.46';
 /* ★ v0.31.5 — 물리 삭제 허용 마스터 컬렉션 (DB.remove 가드 · firestore.rules v4 와 1:1 동기)
    원장(records/lots/orders/plans/shipments/…)은 영구 불허 — voidDoc 마킹만. */
 const MASTER_DEL_COLS = ['items','bom','materials','workers','vendors','equipments','molds','defect_types','processes','drawings','expense_categories'];
-const APP_DATE    = '2026-12-23';
+const APP_DATE    = '2026-12-24';
 
 /* ★ v0.21.4 — 테마 (다크/라이트) · 로컬 전용 키 vela_theme · ★ v0.32.0 기본 light (디자인 리뉴얼)
    head 초기 스크립트가 <html data-theme> 이미 설정 · 여기선 토글/설정 UI 헬퍼만.
@@ -21913,7 +21913,7 @@ const printForm = {
     //   ★ v0.40.44 — last_qty(있을 때만) = 마지막 장의 수량 · QR 의 포장수량도 같은 값 (없으면 이전과 같이 전부 pack_qty_actual)
     const expand = [];
     (entries||[]).forEach(e=>{
-      const n = Math.max(1, +e.repeat || 1);
+      const n = Math.max(1, Math.floor(+e.repeat) || 1);   // ★ v0.40.46 — 매수는 정수(내림 · 이전: 2.5 → 3장)
       const pkg = (e.pack_qty_actual!=null && Math.floor(+e.pack_qty_actual)>=1) ? Math.floor(+e.pack_qty_actual) : null;   // ★ v0.40.44 — 0.5 같은 값이 0 EA 로 찍히지 않게(1 미만 = 포장수량 없음)
       const last = (pkg!=null && e.last_qty!=null && +e.last_qty>0) ? +e.last_qty : null;
       for(let i=0;i<n;i++) expand.push({plot_no: e.plot_no, pack_qty_actual: (last!=null && i===n-1) ? last : pkg});
@@ -22915,9 +22915,9 @@ VIEWS.docs = () => {
         }).join('')}</tbody>
       </table></div>
       <div style="font-size:11px;color:var(--sub);background:var(--bg2);border:1px solid var(--line);border-radius:8px;padding:9px 12px;margin-top:8px;line-height:1.7">
-        <b style="color:var(--amber)">규칙</b> 라벨은 <b>실측(실제 포장수량)</b> 인쇄 — 마지막 박스 잔량 등 상황 반영. 실제 수정 시 인쇄매수 = ceil(초기수량 / 실제) 자동 재계산(수동 조정 가능). 매수가 자동 계산값과 같으면 <b>마지막 장은 남은 수량</b>(예: 950 ÷ 200 = 200 × 4장 + 150) · 매수를 자동 계산값과 다르게 적으면 전부 실제 포장수량 · 실제를 비우면 LOT 전체 수량 1장. 품번 마스터의 표준 pack_qty 는 인쇄로 <b>덮어쓰지 않음</b>.
+        <b style="color:var(--amber)">규칙</b> 라벨은 <b>실측(실제 포장수량)</b> 인쇄 — 마지막 박스 잔량 등 상황 반영. 실제 수정 시 인쇄매수 = ceil(초기수량 / 실제) 자동 재계산(수동 조정 가능). 매수가 자동 계산값과 같으면 <b>마지막 장은 남은 수량</b>(예: 950 ÷ 200 = 200 × 4장 + 150) · 매수를 자동 계산값과 다르게 적으면 전부 실제 포장수량 · 실제를 비우면 LOT 전체 수량 1장 · 실제 포장수량과 인쇄매수는 <b>정수</b>(소수는 버림 · 1 미만은 1). 품번 마스터의 표준 pack_qty 는 인쇄로 <b>덮어쓰지 않음</b>.
       </div>`;
-      document.querySelectorAll('[data-actual]').forEach(inp=>inp.oninput=()=>{
+      document.querySelectorAll('[data-actual]').forEach(inp=>{ inp.oninput=()=>{
         const pn = inp.dataset.actual;
         const raw = inp.value.trim();
         const v = raw==='' ? null : Math.max(1, Math.floor(+raw||0));
@@ -22927,11 +22927,18 @@ VIEWS.docs = () => {
         const autoRep = labelPlan(pn).rep;
         const repEl = document.querySelector(`[data-rep="${pn}"]`);
         if(repEl) repEl.value = autoRep;
+      };
+        // ★ v0.40.46 — 칸에서 나갈 때 계산에 쓰는 값(정수 · 1 이상 · 비움 = 빈칸)을 칸에 다시 적음: 이전에는 2.5 · 0 을 적으면 칸은 그대로인데 계산·인쇄는 2 · 1 (v0.40.44 GPT 검증 2차 [B])
+        inp.onchange=()=>{ const pn = inp.dataset.actual; if(!Object.prototype.hasOwnProperty.call(labelActuals, pn)) return; const v = labelActuals[pn], want = (v==null) ? '' : String(v), raw = inp.value.trim();
+          if(raw !== want){ inp.value = want; if(raw !== '' && +raw !== v) toast(`실제 포장수량은 1 이상의 정수만 — ${raw} → ${want} 로 맞췄습니다`, 'warn', 4000); } };
       });
       document.querySelectorAll('[data-rep]').forEach(inp=>inp.onchange=()=>{
         const pn = inp.dataset.rep;
-        const v = Math.max(1, +inp.value||1);
-        labelReps[pn] = v;
+        if(inp.validity && inp.validity.badInput) return;   // ★ v0.40.46 — 숫자가 아닌 글자(1e · - 등)는 고치지 않고 그대로 둠 → [인쇄] 가 막고 안내(doPrint · GPT 검증 1차 [B])
+        const v = Math.max(1, Math.floor(+inp.value)||1);   // ★ v0.40.46 — 정수로(내림 · 1 미만·빈칸 = 1) 맞추고 칸에도 같은 값 (이전: 2.5 → 칸 2.5 · 인쇄 3장 / 0 → 칸 0 · 인쇄 1장) · 상한은 두지 않음(사용자 결정 항목 · 자동 매수가 60 을 넘는 LOT 가 있음)
+        const raw = inp.value.trim();
+        labelReps[pn] = v; inp.value = v;
+        if(raw !== '' && +raw !== v) toast(`인쇄매수는 1 이상의 정수만 — ${raw} → ${v} 매로 맞췄습니다`, 'warn', 4000);
       });
     }
     else if(docType==='move'){
@@ -23069,7 +23076,11 @@ VIEWS.docs = () => {
     if(selection.size===0) return;
     const ids = Array.from(selection);
     if(docType==='wo')    printForm.wo(ids);
-    else if(docType==='label') printForm.label(ids.map(pn=>{ const lp = labelPlan(pn); return {plot_no:pn, repeat:lp.rep, pack_qty_actual:lp.actual, last_qty:lp.last}; }));   // ★ v0.40.44 — 화면에 보이는 값 그대로(labelPlan) · 마지막 장 잔량
+    else if(docType==='label'){
+      // ★ v0.40.46 (GPT 검증 1차 [B]) — 고른 LOT 의 「실제 포장수량 · 인쇄매수」 칸에 숫자가 아닌 글자(1e · - 등)가 남아 있으면 인쇄하지 않음: 브라우저가 그 칸의 값을 빈칸으로 돌려줘 계산은 「비움」 인데 칸에는 글자가 보임
+      const badPn = ids.find(pn => [`[data-actual="${pn}"]`, `[data-rep="${pn}"]`].some(q => { const el = document.querySelector(q); return !!(el && el.validity && el.validity.badInput); }));
+      if(badPn){ toast(`${badPn} — 실제 포장수량·인쇄매수 칸에 숫자가 아닌 글자가 있습니다. 고친 뒤 다시 인쇄하세요`, 'warn', 5000); return; }
+      printForm.label(ids.map(pn=>{ const lp = labelPlan(pn); return {plot_no:pn, repeat:lp.rep, pack_qty_actual:lp.actual, last_qty:lp.last}; })); }   // ★ v0.40.44 — 화면에 보이는 값 그대로(labelPlan) · 마지막 장 잔량
     else if(docType==='move')  printForm.move(ids);
     else if(docType==='mtag')  printForm.mtag(ids.map(pn=>({plot_no:pn, repeat:mtagReps[pn]||1})));
     else if(docType==='os')    printForm.os(ids);
