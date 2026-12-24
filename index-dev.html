@@ -1832,11 +1832,11 @@ body.ph-ui #view table.ph-cards tr.ph-grp > td{font-size:12.5px;font-weight:800;
    단일 HTML PWA. 데이터: localStorage stub (Firestore 어댑터는 §데이터레이어 참조).
    ================================================================================================= */
 
-const APP_VERSION = 'v0.40.46';
+const APP_VERSION = 'v0.40.47';
 /* ★ v0.31.5 — 물리 삭제 허용 마스터 컬렉션 (DB.remove 가드 · firestore.rules v4 와 1:1 동기)
    원장(records/lots/orders/plans/shipments/…)은 영구 불허 — voidDoc 마킹만. */
 const MASTER_DEL_COLS = ['items','bom','materials','workers','vendors','equipments','molds','defect_types','processes','drawings','expense_categories'];
-const APP_DATE    = '2026-12-24';
+const APP_DATE    = '2026-12-25';
 
 /* ★ v0.21.4 — 테마 (다크/라이트) · 로컬 전용 키 vela_theme · ★ v0.32.0 기본 light (디자인 리뉴얼)
    head 초기 스크립트가 <html data-theme> 이미 설정 · 여기선 토글/설정 UI 헬퍼만.
@@ -21430,6 +21430,25 @@ function printFitCells(doc, sel){
     });
     if(uniform && isFinite(gmin)) els.forEach(el => { el.style.setProperty('font-size', gmin + 'px', 'important'); el.querySelectorAll('*').forEach(c => c.style.setProperty('font-size', 'inherit', 'important')); });
   });
+  // ★ v0.40.47 (GPT 검증 1차 [A]) — 최소 크기(6px)에서도 칸 상자를 넘어 끝이 잘리는 칸 중 「.fit-x」 로 표시한 칸(거래명세서 수량)은 자르지 않음: ① 좌우 여백을 줄임 ② 그래도 넘치면 글자를 가로로만 좁힘(scaleX)
+  //   글자(수량 값)·열 폭·표 구성은 그대로 · 잘리지 않는 칸은 손대지 않음(이전과 같은 출력) · 인쇄 폭이 화면보다 약간 좁아 여유 2~4% · 이 함수는 인쇄창에 글자로 옮겨 실행되므로 바깥 함수를 쓰지 않음
+  doc.querySelectorAll('.fit-x').forEach(el => {
+    if(!el.textContent.trim()) return;
+    const d = el.ownerDocument, win = d.defaultView || window, cs = win.getComputedStyle(el);
+    const box = el.clientWidth, pl = parseFloat(cs.paddingLeft) || 0;
+    const textW = () => { const r = d.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect().width; };
+    if(!(box > 0)) return;   // 폭을 잴 수 없는 환경 = 손대지 않음
+    let w = textW();
+    if(!(w > 0) || pl + w <= box * 0.98) return;   // 칸 상자 안 = 손대지 않음
+    const T = box * 0.96 - 2;
+    if(w > T){
+      const sp = d.createElement('span'); sp.style.cssText = 'display:inline-block;white-space:nowrap;transform-origin:left center;transform:scaleX(' + (T / w).toFixed(4) + ')';
+      while(el.firstChild) sp.appendChild(el.firstChild);
+      el.appendChild(sp); w = T; n++;
+    }
+    const pad = Math.max(1, (box - w) / 2) + 'px';
+    el.style.setProperty('padding-left', pad, 'important'); el.style.setProperty('padding-right', pad, 'important'); n++;
+  });
   return n;
 }
 function _openPrintWindow(title, bodyHTML, extraCSS, orient, fitSel){
@@ -22270,6 +22289,7 @@ ${pg.gp.slip ? R.map(r => `<tr><td class="b">${_esc(r.lt.itemCode||'')} ${_esc(r
       //              규격 컬럼 제거(폭 확보) · 포장내역 = "N ea × M포장"(pack_qty_actual 있을 때만)
       // ★ v0.40.45 — 포장 수 = 몫(_txPackPlan) · 나머지는 둘째 줄 「+ 150 ea」(한 줄로 이으면 글자 맞춤이 표 전체 글자를 12px → 7px 로 줄임 · 실측) · 출하수량 < 포장수량 = 「150 ea × 1포장」
       //              수량 밑 소자 제거(포장내역 컬럼과 중복 방지)
+      // ★ v0.40.47 — 수량 칸도 포장내역과 같은 자리(_txN6 · 소수 6자리)까지: 이전에는 11.0004 개가 수량 칸 「11」 · 포장내역 「2.5 ea × 4포장 + 1.0004 ea」 로 서로 달랐음(v0.40.45 GPT 검증 2차 [B] · 정수·소수 3자리까지는 글자 그대로)
       const dash = '<span style="color:#bbb">—</span>';
       const lineRows = group.ships.map(({sh, so})=>{
         const item = DB.get('items', sh.itemCode) || {};
@@ -22287,7 +22307,7 @@ ${pg.gp.slip ? R.map(r => `<tr><td class="b">${_esc(r.lt.itemCode||'')} ${_esc(r
           <td class="mono"><b>${_esc(sh.itemCode)}</b></td>
           <td class="b">${_esc(sh.tx_item_name || item.name||'')}</td>
           <td class="c">${lotCell}</td>
-          <td class="c mono">${(sh.qty||0).toLocaleString()}</td>
+          <td class="c mono fit-x">${_txN6(sh.qty||0)}</td>
           <td class="r mono">${price.toLocaleString()}</td>
           <td class="r mono">${amt.toLocaleString()}</td>
           <td class="c">${pkgCell}</td>
