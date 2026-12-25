@@ -1832,7 +1832,7 @@ body.ph-ui #view table.ph-cards tr.ph-grp > td{font-size:12.5px;font-weight:800;
    단일 HTML PWA. 데이터: localStorage stub (Firestore 어댑터는 §데이터레이어 참조).
    ================================================================================================= */
 
-const APP_VERSION = 'v0.40.47';
+const APP_VERSION = 'v0.40.48';
 /* ★ v0.31.5 — 물리 삭제 허용 마스터 컬렉션 (DB.remove 가드 · firestore.rules v4 와 1:1 동기)
    원장(records/lots/orders/plans/shipments/…)은 영구 불허 — voidDoc 마킹만. */
 const MASTER_DEL_COLS = ['items','bom','materials','workers','vendors','equipments','molds','defect_types','processes','drawings','expense_categories'];
@@ -2302,7 +2302,7 @@ const _FIRESTORE_ADAPTER = {
             if(!_snapLive(gs[i])) throw Object.assign(new Error(`LOT ${x.plot} 의 서버 수량 누계가 없습니다 — 관리자 전환(누계 생성) 뒤 저장할 수 있습니다`), { code: 'qg-missing' });
             const o = _snapData(gs[i]); const st = qgStep(o, x.op.w.col, x.op.b, x.op.a);
             if(st.err) throw Object.assign(new Error(`다른 기기에서 먼저 저장되었거나 남은 수량이 부족합니다 — ${st.err}`), { code: 'qg-limit' });
-            const up = {}; ({ records: ['inp', 'good', 'rw', 'rr'], os_receipts: ['inp', 'rcv', 'good'], os_dispatches: ['disp'], shipments: ['ship'] })[x.op.w.col].forEach(k => { up[k] = st.n[k]; });
+            const up = {}; ({ records: ['inp', 'good', 'rw', 'rr'], os_receipts: ['inp', 'rcv', 'good', 'drcv'], os_dispatches: ['disp'], shipments: ['ship'] })[x.op.w.col].forEach(k => { up[k] = st.n[k]; });
             up.ver = (+o.ver || 0) + 1; up.op = opOf(x); gw.push({ ref: gRefs[i], up, upd: true });
             qgPaths.add(x.op.w.col + '/' + x.op.w.id); if(x.link) qgPaths.add(x.link.w.col + '/' + x.link.w.id);
           });
@@ -2314,7 +2314,7 @@ const _FIRESTORE_ADAPTER = {
             const ord = DB.get('orders', so); if(d > 0 && ord && shipped > (+ord.qty || 0)) throw Object.assign(new Error(`다른 기기에서 먼저 저장되었거나 수주 잔량이 부족합니다 — 수주 ${so} 남은 ${Math.max(0, (+ord.qty || 0) - shipped + d)}ea (서버 기준)`), { code: 'qg-limit' });
             gw.push({ ref: sRefs[j], up: { shipped, ver: cur ? (+cur.ver || 0) + 1 : 1, op: opOf(x) }, upd: !!cur }); });
           newLots.forEach(w => { const r = qgRouteOf(w.doc); gw.push({ ref: fs.collection('qty_guard').doc('L:' + w.id), upd: false,
-            up: { start: r.start, prev: r.prev, next: r.next, last: r.last, inp: {}, disp: {}, rcv: {}, good: {}, rw: {}, rr: {}, hold: {}, ship: 0, ver: 0 } }); });
+            up: { start: r.start, prev: r.prev, next: r.next, last: r.last, inp: {}, disp: {}, rcv: {}, good: {}, rw: {}, rr: {}, hold: {}, drcv: {}, ship: 0, ver: 0 } }); });   // ★ v0.40.48 — 새 LOT 누계 = 건별 입고 누계가 빈 맵으로 있어야 (규칙 gNewLot)
         }
         // ④ 업무 문서(+ _qg = 서버 시각 · 누계와 함께 쓰는 문서만) → 누계
         ops.forEach(o => { let data = o.data, opt = o.o;
@@ -4080,7 +4080,7 @@ async function cutoverStatus(opts){
   let probe = 'unknown'; try { await fs.collection('vela_rules_probe').doc('x').get({ source: 'server' }); probe = 'allow'; } catch(e){ probe = /permission|insufficient/i.test(String(e.code || e.message)) ? 'deny' : 'error'; }
   // ★ v0.39.8 (GPT v0.39.7 필수 2) — 설정값(version)이 아니라 실제 게시 규칙 확인 · ★ v0.39.13 = rules_probe/r14 (r14 만 허용 · r13 이하 = 거부 — 요청 판정 기록 plan_move_reqs 필요) · ★ v0.40.9 = rules_probe/r16 (r16 = r15 + 파렛트 이동 pallet_moves · 외주 입고 묶음 저장에 필요 — r15 로는 파렛트 회수가 든 외주 입고가 전부 거부됨)
   let probe13 = 'unknown'; try { await fs.collection('rules_probe').doc('r16').get({ source: 'server' }); probe13 = 'allow'; } catch(e){ probe13 = /permission|insufficient/i.test(String(e.code || e.message)) ? 'deny' : 'error'; }
-  let probe17 = 'unknown'; try { await fs.collection('rules_probe').doc('r17-8').get({ source: 'server' }); probe17 = 'allow'; } catch(e){ probe17 = /permission|insufficient/i.test(String(e.code || e.message)) ? 'deny' : 'error'; }   // ★ v0.40.33 — r17 개정 8 (초기화 표시 문서 정리·실사·결재 규칙) 확인   // ★ v0.40.17 — 규칙 r17(동시 저장 보호) 게시 확인
+  let probe17 = 'unknown'; try { await fs.collection('rules_probe').doc('r17-9').get({ source: 'server' }); probe17 = 'allow'; } catch(e){ probe17 = /permission|insufficient/i.test(String(e.code || e.message)) ? 'deny' : 'error'; }   // ★ v0.40.48 — r17 개정 9 (반출 건별 입고 한도 — 이 판은 입고 묶음에 건별 누계를 함께 보내므로 개정 8 서버에서는 입고가 거부됨 → 전환 점검이 개정 9 를 요구) · ★ v0.40.33 — r17 개정 8 (초기화 표시 문서 정리·실사·결재 규칙) 확인   // ★ v0.40.17 — 규칙 r17(동시 저장 보호) 게시 확인
   if(sr && Object.keys(sr).length) _SRV_LAST = sr;
   st.test = isTestProject(); st.sr = sr; st.probe = probe; st.probe13 = probe13; st.probe17 = probe17;
   const logAt = log ? _tsMs(log.at) : 0; const final = sr.sec_migrated === true && sr.write_freeze !== true;
@@ -4118,7 +4118,7 @@ async function cutoverStatus(opts){
   const qa = m.qgBuildAudit || null; const qb = m.qgBuilt || null; const offAt = m.qgOffSeenAt || 0;
   const wp = qgWritePending(); const qgOk = !wp && probe17 === 'allow' && !!qb && !!qa && qa.ok && !qa.pending && qa.at >= qb.at && qa.hash === qb.hash && qb.at > offAt && (!logAt || qb.at > logAt);   // ★ v0.40.21 — 생성 저장 결과 미확정 = 불합격
   S('qgbuild', '수량 누계 생성 + 점검 차이 0 (동시 저장 보호 · 보류 반영)', qgOk,
-    `${probe17 === 'allow' ? '규칙 r17 개정 8 게시됨' : '규칙 r17 개정 8 아님'} · qg_init = ${sr.qg_init === true} · ${qb ? '생성 ' + new Date(qb.at).toLocaleTimeString() + ' (쓰기 ' + qb.writes + ' · 입고 표시 채움 ' + qb.fills + ')' : '생성 안 함'} · ${qa ? `점검 ${qa.ok ? `차이 0 (${qa.empty ? '빈 서버 시작 — 서버 초기화 ' + (qa.empty.job || '') + ' 뒤' : '서버 원장 LOT ' + qa.lots})` : qa.why ? '불합격 — ' + qa.why : `누계 없음 ${qa.missing} · 값 차이 ${qa.diff} · 보류 차이 ${qa.hold} · 입고 표시 ${qa.fills}`}${qa.over ? ' · 이미 넘친 LOT ' + qa.over : ''}` : '점검 안 함'}${offAt && (!qb || qb.at <= offAt) ? ' · ⚠ 보호가 꺼진 것을 확인함 — 쓰기 중지 → 다시 생성 필요' : ''}`,
+    `${probe17 === 'allow' ? '규칙 r17 개정 9 게시됨' : '규칙 r17 개정 9 아님'} · qg_init = ${sr.qg_init === true} · ${qb ? '생성 ' + new Date(qb.at).toLocaleTimeString() + ' (쓰기 ' + qb.writes + ' · 입고 표시 채움 ' + qb.fills + ')' : '생성 안 함'} · ${qa ? `점검 ${qa.ok ? `차이 0 (${qa.empty ? '빈 서버 시작 — 서버 초기화 ' + (qa.empty.job || '') + ' 뒤' : '서버 원장 LOT ' + qa.lots})` : qa.why ? '불합격 — ' + qa.why : `누계 없음 ${qa.missing} · 값 차이 ${qa.diff} · 보류 차이 ${qa.hold} · 입고 표시 ${qa.fills}`}${qa.over ? ' · 이미 넘친 LOT ' + qa.over : ''}` : '점검 안 함'}${offAt && (!qb || qb.at <= offAt) ? ' · ⚠ 보호가 꺼진 것을 확인함 — 쓰기 중지 → 다시 생성 필요' : ''}`,
     { action: wp ? 'qg-confirm' : probe17 === 'allow' && sr.qg_init === true && sr.write_freeze === true ? 'qg-build' : 'qg-audit', label: wp ? '저장 결과 확인 (이전 생성 미확정)' : probe17 === 'allow' && sr.qg_init === true && sr.write_freeze === true ? '누계 생성 + 점검' : '누계 점검',
       console: probe17 !== 'allow' ? '콘솔: Firestore 규칙 r17 게시 (쓰기 중지 켠 채로)' : sr.qg_init !== true ? '콘솔: settings/server_rules.qg_init = true (쓰기 중지 켠 채로)' : '' });
   // 켠 뒤 확인 = 쓰기 중지 중 · 보호 켜짐에서 서버 원장을 다시 읽어 점검 합격 + 원장 지문이 생성 때와 같음 (그 사이 저장 0)
@@ -7966,8 +7966,12 @@ function qgLotCalc(plot){
   const add = (m, k, v) => { if(v) m[k] = (m[k] || 0) + v; };
   g.rw = {}; g.rr = {};
   DB.query('records', r => r.plot_no === plot).forEach(r => { add(g.inp, r.proc, qgRecIn(r)); add(g.good, r.proc, qgRecGood(r)); add(g.rw, r.proc, +r.rework || 0); add(g.rr, r.proc, +r.rework_returned || 0); });
+  /* ★ v0.40.48 (보안 1단계 G5 · 규칙 r17 개정 9) — 반출 건별 입고 누계 drcv{반출 문서 번호: 그 건의 유효 입고 수량 합}
+     서버가 「한 반출 건에 남은 수량보다 많이 입고」 를 막는 데만 쓰는 검증 전용 값 — 화면 잔량·정산은 지금처럼 원장에서 계산(osDispRemain 등 무변) */
+  g.drcv = {};
   DB.query('os_dispatches', d => d.plot_no === plot).forEach(d => { add(g.disp, d.proc, +d.qty || 0);
-    add(g.rcv, d.proc, DB.query('os_receipts', x => x.dispatch_id === d.id).reduce((t, x) => t + (+x.qty || 0), 0)); });
+    const got = DB.query('os_receipts', x => x.dispatch_id === d.id).reduce((t, x) => t + (+x.qty || 0), 0);
+    add(g.rcv, d.proc, got); add(g.drcv, String(d.id), got); });
   g.ship = DB.query('shipments', x => x.plot_no === plot).reduce((t, x) => t + (+x.qty || 0), 0);
   return g;
 }
@@ -7996,6 +8000,9 @@ function qgAfterDoc(before, w){   // 서버 저장 뒤 문서 = 저장 전 서�
 }
 function qgQtyChanged(col, b, a){ const eq = (x, y) => JSON.stringify(x === undefined ? null : x) === JSON.stringify(y === undefined ? null : y);
   if(!b) return true; return (QG_QTY_KEYS[col] || []).some(k => k === 'void' ? qgIsLive(b) !== qgIsLive(a) : !eq(b[k], a[k])); }
+// ★ v0.40.48 (G5) — 건별 입고 누계가 「맵」 으로 있는지 (없음·null·목록·문자열 = 없는 것 · 규칙은 이 경우 평가 오류로 거부)
+var QG_DRCV_MISSING = '이 LOT 의 서버 수량 누계에 반출 건별 입고 기록이 없습니다 — 관리자 전환(누계 생성)을 다시 한 뒤 저장할 수 있습니다';
+function qgDrcvOk(m){ return !!m && typeof m === 'object' && !Array.isArray(m); }
 // 문서 1건의 누계 변경 → 새 누계 (o = 서버 누계 복사본) · 반환 { n, err } (err = 화면 안내 · 서버 규칙과 같은 조건)
 function qgStep(o, col, b, a){
   const n = JSON.parse(JSON.stringify(o)); ['inp', 'disp', 'rcv', 'good', 'rw', 'rr', 'hold'].forEach(k => { n[k] = n[k] || {}; }); n.ship = n.ship || 0;
@@ -8016,7 +8023,16 @@ function qgStep(o, col, b, a){
     const q = d => qgIsLive(d) ? (+d.qty || 0) : 0, qg = d => qgIsLive(d) ? (+d.good || 0) : 0;
     const dQ = q(a) - q(b), dGd = qg(a) - qg(b);
     add(n.inp, p, dQ); add(n.rcv, p, dQ); add(n.good, p, dGd);
+    /* ★ v0.40.48 (G5) — 반출 건별 입고 누계: 이 입고의 반출 건만 · 변경량 = 입고 수량 차 · 0 아래로 못 내림 · 그 반출의 유효 수량까지 (규칙 r17 개정 9 gRcpt·dspOk 와 같은 조건)
+       · 서버 누계에 건별 기록이 없으면(개정 9 이전에 만든 누계) 0 으로 치지 않고 막음 — 누계 생성(전환)이 원장으로 다시 계산해야 함
+       · 반출 수량은 이 기기 자료(안내용) — 이 기기에 그 반출이 없으면 안내 없이 보내고 서버가 최종 판정 */
+    if(!qgDrcvOk(n.drcv)) return { n, err: QG_DRCV_MISSING };
+    const di = a.dispatch_id; if(typeof di !== 'string' || !di) return { n, err: '이 외주 입고에 반출 번호가 없어 수량 누계를 맞출 수 없습니다 — 원장 정정이 필요합니다' };
+    const dn = (+n.drcv[di] || 0) + dQ; if(dQ) n.drcv[di] = dn;
+    if(dn < 0) return { n, err: `이 반출 건의 서버 입고 누계(${dn - dQ})보다 많이 줄일 수 없습니다` };
     if(dQ > 0 && n.rcv[p] > (n.disp[p] || 0)) return { n, err: `${nm} 입고 합 ${n.rcv[p]} 이 반출 합 ${n.disp[p] || 0} 보다 큽니다` };
+    if(!(dQ <= 0 && dGd <= 0)){ const dsp = DB.allRaw('os_dispatches').find(x => String(x.id) === di);
+      if(dsp){ const cap = qgIsLive(dsp) ? (+dsp.qty || 0) : 0; if(dn > cap) return { n, err: qgIsLive(dsp) ? `이 반출 건의 남은 수량 ${Math.max(0, cap - (dn - dQ))}ea · 입고 ${Math.max(0, dQ)}ea (서버 기준 · 반출 ${cap}ea 중 ${dn - dQ}ea 입고됨)` : '취소된 반출 건에는 입고를 늘릴 수 없습니다' }; } }
     return { n, err: downOk(dGd) };
   }
   if(col === 'os_dispatches'){
@@ -8024,6 +8040,10 @@ function qgStep(o, col, b, a){
     add(n.disp, p, d);
     if(d > 0 && qgCons(n, p) > qgSupply(n, p)) return { n, err: `${nm} 반출 가능 ${Math.max(0, qgSupply(n, p) - qgCons(n, p) + d)}ea · 반출 ${d}ea (서버 기준)` };
     if(d < 0 && (n.rcv[p] || 0) > (n.disp[p] || 0)) return { n, err: `입고된 수량보다 반출이 적어집니다` };
+    if(d < 0){   // ★ v0.40.48 (G5) — 이 반출 건에 이미 입고된 수량 아래로 줄이거나 취소할 수 없음 (규칙 gDisp · 입고를 먼저 취소)
+      if(!qgDrcvOk(n.drcv)) return { n, err: QG_DRCV_MISSING };
+      const got = +n.drcv[String(a.id)] || 0, to = qgIsLive(a) ? (+a.qty || 0) : 0;
+      if(got > to) return { n, err: `이 반출 건에 이미 입고된 수량 ${got}ea 보다 적게 ${qgIsLive(a) ? '줄일' : '취소할'} 수 없습니다 — 입고를 먼저 취소하세요` }; }
     return { n, err: '' };
   }
   if(col === 'shipments'){
@@ -8060,7 +8080,25 @@ function qgExpectHold(plot){   // 원장 보류 = 공정별 (보고 양품 − �
   return h;
 }
 function qgExpectLot(plot){ const g = qgLotCalc(plot); if(!g) return null; const clean = m => Object.fromEntries(Object.entries(m || {}).filter(([, v]) => v));
-  return { start: g.start, prev: g.prev, next: g.next, last: g.last, inp: clean(g.inp), disp: clean(g.disp), rcv: clean(g.rcv), good: clean(g.good), rw: clean(g.rw), rr: clean(g.rr), hold: qgExpectHold(plot), ship: g.ship || 0 }; }
+  return { start: g.start, prev: g.prev, next: g.next, last: g.last, inp: clean(g.inp), disp: clean(g.disp), rcv: clean(g.rcv), good: clean(g.good), rw: clean(g.rw), rr: clean(g.rr), hold: qgExpectHold(plot), drcv: clean(g.drcv), ship: g.ship || 0 }; }
+/* ★ v0.40.48 (G5 · GPT 설계 검토 A-5) — 전환 전 「외주 입고 ↔ 반출 ↔ 실적」 연결 전수 검사 (유효한 입고만 · 추정·재연결하지 않고 문제를 그대로 보고)
+   하나라도 있으면 누계 생성·점검 = 불합격: 반출 번호 없음 · 없는 반출 · 취소된 반출에 걸린 입고 · LOT·공정이 반출과 다름 · 한 반출 건의 입고 합이 반출 수량 초과 · 연결 실적 없음/취소/값 다름
+   (누계 계산 qgLotCalc 는 유효한 반출을 돌며 합하므로 이런 입고는 합계에서 빠짐 → 여기서 따로 잡음) */
+function qgLinkProblems(){
+  const out = []; const disp = {}; DB.allRaw('os_dispatches').forEach(d => { disp[String(d.id)] = d; }); const recs = {}; DB.allRaw('records').forEach(r => { recs[String(r.id)] = r; }); const sum = {};
+  DB.allRaw('os_receipts').filter(qgIsLive).forEach(r => { const k = 'os_receipts/' + r.id; const di = r.dispatch_id; const q = +r.qty || 0;
+    if(typeof di !== 'string' || !di){ out.push({ k, what: '반출 번호 없음' }); return; }
+    const d = disp[di]; if(!d){ out.push({ k, what: `없는 반출(${di})` }); return; }
+    if(!qgIsLive(d)) out.push({ k, what: `취소된 반출(${di})에 걸린 유효 입고` });
+    if((r.plot_no && r.plot_no !== d.plot_no) || (r.proc && r.proc !== d.proc)) out.push({ k, what: `LOT·공정이 반출(${di})과 다름` });
+    sum[di] = (sum[di] || 0) + q;
+    if(q > 0){ const rc = r.record_id ? recs[String(r.record_id)] : null;
+      if(!rc) out.push({ k, what: '연결 실적 없음' });
+      else if(!qgIsLive(rc)) out.push({ k, what: '연결 실적이 취소됨' });
+      else if(rc.plot_no !== d.plot_no || rc.proc !== d.proc || (+rc.good || 0) !== (+r.good || 0) || (+rc.defect || 0) + (+rc.scrap || 0) !== (+r.defect || 0) + (+r.scrap || 0) || (+rc.rework || 0) + (+rc.transferred || 0) + (+rc.rework_returned || 0) !== 0) out.push({ k, what: '연결 실적의 LOT·공정·수량이 입고와 다름' }); } });
+  Object.keys(sum).forEach(di => { const d = disp[di]; if(d && qgIsLive(d) && sum[di] > (+d.qty || 0)) out.push({ k: 'os_dispatches/' + di, what: `입고 합 ${sum[di]} 이 반출 수량 ${+d.qty || 0} 초과` }); });
+  return out;
+}
 function qgReceiptFills(){   // 입고 문서에 LOT·공정이 없으면 반출에서 (취소된 문서 포함 — 복원 때도 누계 대상)
   return DB.allRaw('os_receipts').filter(r => !r.plot_no || !r.proc).map(r => { const d = DB.allRaw('os_dispatches').find(x => x.id === r.dispatch_id); return d && d.plot_no && d.proc ? { id: r.id, plot_no: d.plot_no, proc: d.proc } : { id: r.id, missing: true }; });
 }
@@ -8174,12 +8212,15 @@ async function _qgAuditRun(opts, mark){
   const C = m => JSON.stringify(Object.fromEntries(Object.entries(m || {}).filter(([, v]) => v).sort()));
   DB.all('production_lots').forEach(l => { const e = l.plot_no ? qgExpectLot(l.plot_no) : null; if(!e){ out.diff.push({ k: 'LOT/' + (l.id || '?'), what: 'LOT 번호(plot_no) 없음 — 누계 계산 불가 · 원장 정정 필요' }); return; } out.lots++; const s = srv['L:' + l.plot_no];
     if(!s){ out.missing.push('L:' + l.plot_no); return; }
-    const bad = ['inp', 'disp', 'rcv', 'good', 'rw', 'rr'].filter(k => C(s[k]) !== C(e[k])); if((s.ship || 0) !== e.ship) bad.push('ship'); if(s.start !== e.start) bad.push('start');
+    const bad = ['inp', 'disp', 'rcv', 'good', 'rw', 'rr', 'drcv'].filter(k => C(s[k]) !== C(e[k])); if((s.ship || 0) !== e.ship) bad.push('ship'); if(s.start !== e.start) bad.push('start');
+    // ★ v0.40.48 (G5) — 건별 입고 누계는 값이 같아도 「맵으로 있어야」 합격(없으면 그 LOT 의 입고·반출 줄이기가 서버에서 거부됨 · 0 으로 치지 않음) · 값 = 0 이상 정수
+    if(!qgDrcvOk(s.drcv)) bad.push('건별 입고 누계 없음(누계 다시 생성 필요)'); else if(Object.values(s.drcv).some(v => !Number.isInteger(v) || v < 0)) bad.push('건별 입고 누계 값이 0 이상 정수가 아님');
     if(JSON.stringify(s.prev) !== JSON.stringify(e.prev) || s.last !== e.last) bad.push('공정 순서');
     if(bad.length) out.diff.push({ k: 'L:' + l.plot_no, what: bad.join('·') });
     Object.keys({ ...(s.hold || {}), ...e.hold }).forEach(p => { const a = (s.hold || {})[p] || 0, b = e.hold[p] || 0; if(a !== b) out.hold.push({ plot: l.plot_no, p, srv: a, ledger: b, ver: s.ver }); });
     const g = { ...s, hold: s.hold || {} }; getRoute(l.itemCode).forEach(r => { if(r.proc !== 'SHIP' && qgFree(g, r.proc) < 0) out.over.push(`${l.plot_no} ${DB.get('processes', r.proc)?.name || r.proc} ${qgFree(g, r.proc)}`); }); if(qgShipFree(g) < 0) out.over.push(`${l.plot_no} 출하 ${qgShipFree(g)}`); });
   DB.all('orders').forEach(o => { out.orders++; const s = srv['S:' + o.id]; const e = qgSoCalc(o.id).shipped; if(!s){ if(e) out.missing.push('S:' + o.id); return; } if((s.shipped || 0) !== e) out.diff.push({ k: 'S:' + o.id, what: `출하 ${s.shipped}/${e}` }); });
+  qgLinkProblems().forEach(x => out.diff.push(x));   // ★ v0.40.48 (G5) — 입고 ↔ 반출 ↔ 실적 연결 문제 = 차이로 보고(불합격)
   out.empty = !!led.empty && out.lots === 0 && !led.live.production_lots;   // ★ v0.40.33 — 서버 초기화 뒤 빈 서버 시작 (기록 근거)
   out.ok = out.lots === led.live.production_lots && (out.lots > 0 || out.empty) && !out.missing.length && !out.diff.length && !out.hold.length && !out.fills;
   const rec = { at: out.at, ok: out.ok, hash: led.hash, live: out.live, frozen: out.frozen, lots: out.lots, empty: out.empty ? led.empty : null, orders: out.orders, missing: out.missing.length, diff: out.diff.length, hold: out.hold.length, over: out.over.length, fills: out.fills };
@@ -8219,6 +8260,8 @@ async function _qgBuildRun(run, save){
   await _qgLeaseRef(fs).set(_qgLeaseDoc(run.id, 0, true));   // ★ v0.40.22 — 생성 임대를 이 실행 번호로 (그 전 실행의 늦은 묶음 = 서버 거부)
   const ledFail = (led, what) => new Error(`${what} — ${led.why}${led.mismatch.length ? ` (${led.mismatch.slice(0, 3).join(' · ')})` : ''}`);
   let led1 = await qgLedgerSnapshot(); if(!led1.ok) throw ledFail(led1, '원장 확인 불합격');   // ★ v0.40.18 — 서버 원장 = 이 기기 원장 확인 뒤에만 생성
+  // ★ v0.40.48 (G5) — 입고 ↔ 반출 ↔ 실적 연결에 문제가 있으면 누계를 만들지 않음 (건별 입고 누계를 원장으로 계산할 수 없음 · 추정·재연결 금지) — 입고 표시 채우기·누계 쓰기보다 먼저 확인(거부한 생성이 서버 원장을 건드리지 않게)
+  const links = qgLinkProblems(); if(links.length) throw new Error(`외주 입고 연결 문제 ${links.length}건 (${links.slice(0, 3).map(x => x.k.split('/')[1] + ' ' + x.what).join(' · ')}) — 원장 정정 뒤 다시`);
   const fills = qgReceiptFills(); const miss = fills.filter(f => f.missing);
   if(miss.length) throw new Error(`반출을 찾을 수 없는 외주 입고 ${miss.length}건 (${miss.slice(0, 3).map(f => f.id).join(', ')}) — 정정 뒤 다시`);
   if(fills.length){   // ① 옛 입고 LOT·공정 채우기 먼저 → 원장을 다시 읽어 확인 (이 지문이 생성 기준)
@@ -8226,7 +8269,7 @@ async function _qgBuildRun(run, save){
     fills.forEach(f => { const st = _ACTIVE_ADAPTER._state; if(st && st.os_receipts && st.os_receipts[f.id]) st.os_receipts[f.id] = { ...st.os_receipts[f.id], plot_no: f.plot_no, proc: f.proc }; });
     DB._bump(); led1 = await qgLedgerSnapshot(); if(!led1.ok) throw ledFail(led1, '입고 표시 채운 뒤 원장 확인 불합격');
   }
-  // ② 확인된 원장(= 이 기기 원장)으로 누계 쓰기
+  // ② 확인된 원장(= 이 기기 원장)으로 누계 쓰기 (건별 입고 누계 drcv 포함 — 옛 누계가 있어도 통째로 다시 씀)
   const writes = [];
   DB.all('production_lots').forEach(l => { const e = qgExpectLot(l.plot_no); if(e) writes.push([fs.collection('qty_guard').doc('L:' + l.plot_no), { ...e, ver: 0 }]); });
   DB.all('orders').forEach(o => writes.push([fs.collection('qty_guard').doc('S:' + o.id), { shipped: qgSoCalc(o.id).shipped, ver: 0 }]));
