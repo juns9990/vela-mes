@@ -1832,11 +1832,11 @@ body.ph-ui #view table.ph-cards tr.ph-grp > td{font-size:12.5px;font-weight:800;
    단일 HTML PWA. 데이터: localStorage stub (Firestore 어댑터는 §데이터레이어 참조).
    ================================================================================================= */
 
-const APP_VERSION = 'v0.40.48';
+const APP_VERSION = 'v0.40.49';
 /* ★ v0.31.5 — 물리 삭제 허용 마스터 컬렉션 (DB.remove 가드 · firestore.rules v4 와 1:1 동기)
    원장(records/lots/orders/plans/shipments/…)은 영구 불허 — voidDoc 마킹만. */
 const MASTER_DEL_COLS = ['items','bom','materials','workers','vendors','equipments','molds','defect_types','processes','drawings','expense_categories'];
-const APP_DATE    = '2026-12-25';
+const APP_DATE    = '2026-12-26';
 
 /* ★ v0.21.4 — 테마 (다크/라이트) · 로컬 전용 키 vela_theme · ★ v0.32.0 기본 light (디자인 리뉴얼)
    head 초기 스크립트가 <html data-theme> 이미 설정 · 여기선 토글/설정 UI 헬퍼만.
@@ -8106,7 +8106,7 @@ function qgReceiptFills(){   // 입고 문서에 LOT·공정이 없으면 반출
    · 같아야만 이 기기 계산(qgLotCalc·보류 = 화면과 같은 함수 1벌)이 서버 원장 계산과 같다 → 다르면 · 조회 실패 · LOT 0건 = 불합격 (합격으로 표시하지 않음)
    · 대조 필드 = 누계·공정 순서에 쓰이는 값만 (단가 등 무관 필드 제외) · 지문(SHA-256) = 생성·점검이 같은 원장인지 묶는 값 */
 const QG_LEDGER = { production_lots: d => [d.itemCode, +d.qty_initial || 0, d.merge_at_proc || ''], records: d => [d.plot_no, d.proc, +d.good || 0, +d.defect || 0, +d.rework || 0, +d.scrap || 0, +d.transferred || 0, +d.rework_returned || 0, +d.ts || 0],
-  os_dispatches: d => [d.plot_no, d.proc, +d.qty || 0], os_receipts: d => [d.dispatch_id, d.plot_no || '', d.proc || '', +d.qty || 0, +d.good || 0, d.record_id || ''], shipments: d => [d.plot_no, d.so_id, +d.qty || 0],
+  os_dispatches: d => [d.plot_no, d.proc, +d.qty || 0], os_receipts: d => [d.dispatch_id, d.plot_no || '', d.proc || '', +d.qty || 0, +d.good || 0, d.record_id || '', +d.defect || 0, +d.scrap || 0],   /* ★ v0.40.49 (GPT v0.40.48 최종 [B1]) — 불량·폐기 추가: 연결 전수 검사(qgLinkProblems)가 입고 불량·폐기를 연결 실적과 비교하는데 대조 지문에는 없어서, 이 값만 서버와 다른 기기가 원장 확인을 통과했음 */ shipments: d => [d.plot_no, d.so_id, +d.qty || 0],
   orders: d => [+d.qty || 0], bom: d => (d.route || []).map(r => [+r.seq || 0, r.proc, r.mode || '']), processes: d => [d.code, +d.seq || 0, d.type || ''] };
 async function qgLedgerSnapshot(){
   const fs = _ACTIVE_ADAPTER && _ACTIVE_ADAPTER._fs; if(!fs) throw new Error('서버 모드에서만 확인할 수 있습니다');
