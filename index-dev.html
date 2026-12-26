@@ -1832,7 +1832,7 @@ body.ph-ui #view table.ph-cards tr.ph-grp > td{font-size:12.5px;font-weight:800;
    단일 HTML PWA. 데이터: localStorage stub (Firestore 어댑터는 §데이터레이어 참조).
    ================================================================================================= */
 
-const APP_VERSION = 'v0.40.49';
+const APP_VERSION = 'v0.40.50';
 /* ★ v0.31.5 — 물리 삭제 허용 마스터 컬렉션 (DB.remove 가드 · firestore.rules v4 와 1:1 동기)
    원장(records/lots/orders/plans/shipments/…)은 영구 불허 — voidDoc 마킹만. */
 const MASTER_DEL_COLS = ['items','bom','materials','workers','vendors','equipments','molds','defect_types','processes','drawings','expense_categories'];
@@ -2280,6 +2280,21 @@ const _FIRESTORE_ADAPTER = {
         const _newOd = new Set(targets.filter(r => r.parent && r.parent.id === 'os_dispatches').map(r => String(r.id)));
         const _anch = !_newOd.size ? [] : list.filter(w => w.col === 'os_dispatches' && w.doc && !_newOd.has(String(w.id)) && Object.prototype.hasOwnProperty.call(w.doc, 'os_cnt'));
         if(_anch.length){ const as = await Promise.all(_anch.map(w => tx.get(fs.collection('os_dispatches').doc(String(w.id))))); as.forEach(sn => { const x = _snapData(sn); if(!x || x.os_closed) throw Object.assign(new Error('이 반출증은 이미 닫혔습니다 — 줄을 더 붙일 수 없습니다 (남은 줄은 새 반출증 번호로 저장)'), { code: 'qg-slip-closed' }); }); }
+        /* ★ v0.40.50 (G7 · GPT 설계 검토 verify-g7-spec-1 [A1]~[A4]) — QR 출하 전표에 줄을 붙이는 묶음 = 그 전표의 기준 줄(첫 줄 · tx_cnt 를 함께 갱신)을 이 트랜잭션에서 읽음
+           · 기준 줄이 없거나 다른 전표 = 저장 안 함 · 닫힘(tx_closed) = 저장 안 함 · 새 줄의 번호가 「서버 줄 수 + 1」 이 아니면 저장 안 함(같은 번호가 두 번 생기지 않음)
+           · 전표 닫기(qsCloseSlip)도 같은 기준 줄을 읽고 씀 → 「줄 추가」 와 「닫기」 가 같은 서버 문서를 바꾸므로 하나만 성립 · 닫힌 전표의 첫 줄 취소·정정은 새 줄을 만들지 않으므로 해당 없음 */
+        const _newSh = new Set(targets.filter(r => r.parent && r.parent.id === 'shipments').map(r => String(r.id)));
+        for(const w of (!_newSh.size ? [] : list.filter(w => w.col === 'shipments' && w.doc && _newSh.has(String(w.id)) && w.doc.tx_id))){
+          const nd = w.doc, ln = +nd.tx_line; const slipErr = (m, c) => Object.assign(new Error(m), { code: c });
+          if(!nd.tx_anchor){ if(ln !== 1 || +nd.tx_cnt !== 1) throw slipErr('전표 줄 번호가 올바르지 않습니다 — 저장하지 않았습니다', 'qg-slip-line'); continue; }
+          const aw = list.find(x => x.col === 'shipments' && String(x.id) === String(nd.tx_anchor) && x.meta && x.meta.changed && Object.prototype.hasOwnProperty.call(x.meta.changed, 'tx_cnt'));
+          if(!aw || +aw.meta.changed.tx_cnt !== ln) throw slipErr('전표 기준 줄 갱신이 빠졌습니다 — 저장하지 않았습니다', 'qg-slip-line');
+          const x = _snapData(await tx.get(fs.collection('shipments').doc(String(nd.tx_anchor))));
+          if(!x || x.tx_id !== nd.tx_id) throw slipErr('이 전표의 첫 줄을 서버에서 찾지 못했습니다 — 저장하지 않았습니다', 'qg-slip-anchor');
+          if(x.tx_closed) throw slipErr('이 전표는 이미 닫혔습니다 — 줄을 더 붙일 수 없습니다 (남은 줄은 새 전표로 저장)', 'qg-slip-closed');
+          if(x.tx_cnt == null) throw slipErr('이전 버전에서 시작한 전표입니다 — 줄을 더 붙일 수 없습니다 ([저장된 줄로 전표 닫기] 뒤 새 전표로)', 'qg-slip-legacy');
+          if(+x.tx_cnt + 1 !== ln) throw slipErr(`전표의 줄 번호가 서버와 다릅니다 (서버 ${+x.tx_cnt}줄 · 이 줄 ${ln}번) — 다시 저장하면 맞춰서 보냅니다`, 'qg-slip-line');
+        }
         const gw = []; const qgPaths = new Set();
         if(useQg){
           // ① 문서 저장 전 값(서버) → 수량이 실제로 바뀌는 문서만
@@ -18018,7 +18033,7 @@ VIEWS._shipOtd = () => {
 };
 
 /* ★ v0.40.38 — 출하 저장 1벌 (새 출하 창 · QR 출하가 같은 함수 사용 · GPT 설계 협의 조건 2: 기존 저장 경로 공유)
-   v = { so_id, plot, qty, plt, pack_qty_actual [, tx_id, tx_no, tx_line, tx_date, tx_cust, via] } · guard = 그 창의 요청 처리기(_reqGuard)
+   v = { so_id, plot, qty, plt, pack_qty_actual [, tx_id, tx_no, tx_line, tx_date, tx_cust, via, tx_anchor(둘째 줄부터 = 첫 줄의 출하번호)] } · guard = 그 창의 요청 처리기(_reqGuard)
    돌려줌: { ok, id } (요청 보냄) | { error } (보내지 않음) */
 // ★ v0.40.38 (GPT 7·8차) — 이 기기 저장 모드: 수량을 검증하는 저장 직전에 다른 탭의 최신 원장을 동기로 반영 · 확보하지 못하면 false (저장 중단)
 function localLedgerFresh(){ try { const A = _ACTIVE_ADAPTER; if(A && A.name === 'local' && typeof A.pull === 'function') return A.pull() !== false; return true; } catch(e){ return false; } }
@@ -18040,6 +18055,24 @@ function shipSaveLine(v, resendReq, guard){
   if(!qty){ toast('수량 입력','warn'); return { error: '수량 입력' }; }
   if(!Number.isInteger(qty) || qty < 1){ toast('출하 수량은 1 이상 정수','warn'); return { error: '출하 수량은 1 이상 정수' }; }   // ★ v0.40.38 (GPT 검증 P0) — 공통 저장 검증
   if(!Number.isInteger(plt) || plt < 0){ toast('파렛트 수량은 0 이상 정수','warn'); return { error: '파렛트 수량은 0 이상 정수' }; }
+  /* ★ v0.40.50 (G7) — QR 출하 전표 줄: 첫 줄 = 기준 줄(tx_cnt 1) · 둘째 줄부터 = 기준 줄(tx_anchor)의 줄 수를 같은 묶음에서 올림
+     · 여기(이 기기 원장)에서 먼저 확인: 기준 줄 없음·다른 전표 / 닫힘 / 옛 판 전표 / 줄 번호 ≠ 줄 수 + 1 → 보내지 않음 (서버 저장 = 같은 확인을 서버 트랜잭션에서 한 번 더 · 판정은 서버)
+     · 서버 저장에서는 줄 번호를 여기서 판정하지 않음(서버 트랜잭션이 판정): 이 기기 원장의 기준 줄은 방금 저장한 줄 수가 잠깐 옛 값으로 보일 수 있고(서버 알림이 저장 확정보다 늦게 옴 — 실제 브라우저 시험에서 셋째 줄이 거부되어 발견),
+       다시 보내기는 처음 요청이 이미 반영됐는지를 서버가 답함(이미 있음 = 반영된 요청) */
+  if(fixed.tx_id){
+    const _ln = +fixed.tx_line, _srvM = !!(_ACTIVE_ADAPTER && _ACTIVE_ADAPTER.name === 'firestore');
+    const _no = (m, tone, extra) => { toast(m, tone || 'err', 7000); return Object.assign({ error: m }, extra || {}); };
+    const _drop = () => { if(resendReq){ try { _reqDrop2('sh', resendReq.key, resendReq.rid); } catch(e){} } };   // 다시 보내기는 「서버에 없음」 을 확인한 뒤에만 눌림 + 처음 요청도 같은 서버 확인을 거침 → 앞으로 반영될 수 없는 요청 = 기록 정리
+    if(!Number.isInteger(_ln) || _ln < 1 || (_ln === 1 && fixed.tx_anchor)) return _no('전표 줄 번호가 올바르지 않습니다 — 저장하지 않았습니다');
+    if(_ln > 1 && !fixed.tx_anchor){ _drop(); return _no('이전 버전에서 만든 요청입니다 — 이 전표에 붙이지 않았습니다 (서버에 없는 요청이라 기록을 정리했습니다 · 다시 저장하세요)', 'warn', { slipClosed: true }); }
+    if(fixed.tx_anchor){
+      const an = DB.allRaw('shipments').find(x => x.id === fixed.tx_anchor);
+      if(!an || an.tx_id !== fixed.tx_id) return _no('이 전표의 첫 줄을 찾지 못했습니다 — 저장하지 않았습니다 (화면을 새로 고친 뒤 다시)');
+      if(an.tx_closed){ _drop(); return _no(resendReq ? `출하 요청 ${resendReq.rid} — 그 전표가 이미 닫혀 다시 보낼 수 없습니다 · 서버에 없는 요청이라 기록을 정리했습니다 (남은 줄은 새 전표로)` : '이 전표는 이미 닫혔습니다 — 줄을 더 붙일 수 없습니다 (남은 줄은 새 전표로 저장)', 'warn', { error: '이 전표는 이미 닫혔습니다 — 줄을 더 붙일 수 없습니다 (남은 줄은 새 전표로 저장)', slipClosed: true }); }
+      if(an.tx_cnt == null) return _no('이전 버전에서 시작한 전표입니다 — 줄을 더 붙일 수 없습니다 ([저장된 줄로 전표 닫기] 뒤 새 전표로)', 'warn', { slipLegacy: true });
+      if(!_srvM && +an.tx_cnt + 1 !== _ln) return _no(`전표의 줄 번호가 서버와 다릅니다 (서버 ${+an.tx_cnt}줄 · 이 줄 ${_ln}번) — 다시 저장하면 맞춰서 보냅니다`, 'warn', { slipLine: true });
+    }
+  }
   // 출하 = shipment 레코드 (출하 직전 공정의 품번별 양품 검증)
   try {
     assertSoShipQty(so_id, qty);   // ★ v0.38.7 — 수주 종결 차단 + 수주 수량 초과 출하 차단 (저장 직전 최신 원장 기준)
@@ -18065,7 +18098,8 @@ function shipSaveLine(v, resendReq, guard){
     const req = { key: 'new', rid: id, reqId, pmId, vals: fixed, chk: { col: 'shipments', id }, expect: { req_id: reqId, so_id, plot_no: plot, qty, pallets: plt, itemCode: fixed.itemCode, ...(fixed.tx_id ? { tx_id: fixed.tx_id, tx_line: fixed.tx_line } : {}) }, ...(fixed.tx_id ? { ident: ['req_id', 'tx_id', 'tx_line'] } : {}) };
     window.__shLast = { id, so: Object.assign({}, so, { itemCode: fixed.itemCode, cust: fixed.cust }), qty, plt };
     const _started = guard.run(req, () => {
-      if(!DB.set('shipments', id, {id, so_id, itemCode:fixed.itemCode, plot_no:plot, qty, pallets:plt, pack_qty_actual, req_id: reqId, ts:Date.now(), by:SESSION.user, ...(fixed.tx_id ? { tx_id: fixed.tx_id, tx_no: fixed.tx_no, tx_line: fixed.tx_line, tx_date: fixed.tx_date, tx_cust: fixed.tx_cust || null, tx_item_name: fixed.tx_item_name || '', via: fixed.via || 'qr' } : {})})) throw new Error('출하 저장이 거부되었습니다 (권한 확인)');
+      if(!DB.set('shipments', id, {id, so_id, itemCode:fixed.itemCode, plot_no:plot, qty, pallets:plt, pack_qty_actual, req_id: reqId, ts:Date.now(), by:SESSION.user, ...(fixed.tx_id ? { tx_id: fixed.tx_id, tx_no: fixed.tx_no, tx_line: fixed.tx_line, tx_date: fixed.tx_date, tx_cust: fixed.tx_cust || null, tx_item_name: fixed.tx_item_name || '', via: fixed.via || 'qr', ...(fixed.tx_anchor ? { tx_anchor: fixed.tx_anchor } : { tx_cnt: 1 }) } : {})})) throw new Error('출하 저장이 거부되었습니다 (권한 확인)');
+      if(fixed.tx_id && fixed.tx_anchor){ if(!DB.set('shipments', fixed.tx_anchor, { tx_cnt: +fixed.tx_line })) throw new Error('전표 기준 줄 갱신이 거부되었습니다 (권한 확인)'); }   // ★ v0.40.50 (G7) — 줄을 붙일 때마다 기준 줄(첫 줄)의 줄 수만 같은 묶음에서 올림(수량·취소·이력은 건드리지 않음) → 전표 닫기와 서로 맞물림
       if(qz.pending.length){ ncRecordPendingOut(qz.pending, 'ship', id, qty); toast(`⚠ 판정 대기 중 출하 — NC ${qz.pending.map(n=>n.id).join(', ')} 기록`, 'warn', 4500); }   // ★ v0.35.9-B — NC 문서에 기록(원장 무변)
       if(ciw.incidents.length) ciRecordPendingOut(ciw.incidents, 'ship', id, qty);   // ★ v0.36.0 — 보류 중 인정분 출하 사실 (사고 문서)
       // ★ v0.13.0 — 고객사 파렛트 출고 자동 (편도, 미회수 없음)
@@ -18157,8 +18191,131 @@ function qsTxNoNew(dateStr){
   return pre + String(n + 1).padStart(2, '0');
 }
 function qsSlipIds(txId){ return DB.all('shipments').filter(x => x.tx_id === txId).sort((a, b) => (a.tx_line || 0) - (b.tx_line || 0)).map(x => x.id); }
+/* ★ v0.40.50 (G7 · 보안 1단계 · GPT 설계 검토 verify-g7-spec-1) — QR 출하 전표 「닫힘 표시」: 전표를 닫았다는 사실을 서버(출하 문서)에 남김
+   문제(재현 _repro-g7.js): 닫았다는 사실이 저장한 기기 안에만 있어, 폰이 줄을 찍는 중에 PC 가 명세서를 뽑으면 1줄짜리가 나가고 나중에 같은 번호로 2줄짜리가 다시 나감
+   · 기준 줄 = 전표의 첫 줄(tx_line 1 · 취소돼도 기준 줄) — tx_cnt(지금까지 붙은 줄 수 · 줄을 붙이는 묶음이 함께 올림) · tx_closed(닫은 시각) · tx_n(닫을 때의 줄 수 · 취소 줄 포함) · tx_force(강제 닫기 기록) · tx_legacy(옛 판 줄이 섞인 전표)
+   · 둘째 줄부터 tx_anchor = 기준 줄의 출하번호
+   · 닫힘 표시는 기준 줄 한 문서에만 적음: 줄 추가와 닫기가 같은 문서를 바꾸므로 서버에서 하나만 성립하고, 닫기는 줄 수와 상관없이 문서 1개 쓰기(여러 문서에 나눠 적다 끊기는 중간 상태 없음)
+   · 발행 기준(qsSlipPrintable) = 기준 줄이 닫힘 + 받은 문서 수 = tx_n = tx_cnt + 줄 번호 1..n 빠짐·겹침 없음 + 모든 줄이 그 기준 줄 소속 + 유효 줄 1개 이상 · 시간이 지나도 자동 발행 없음 */
+function qsSlipDocs(txId){ return DB.allRaw('shipments').filter(x => x.tx_id === txId); }
+function qsAnchorOf(ds){ const a = (ds || []).filter(x => +x.tx_line === 1); return a.length === 1 ? a[0] : null; }
+function _qsSigRow(x, id){ x = x || {}; return String(x.id || id) + ':' + (+x.tx_line || 0) + ':' + (x.void ? 'v' : (+x.qty || 0)) + ':' + (x.tx_closed ? 'c' : 'o') + ':' + (x.tx_cnt == null ? '-' : +x.tx_cnt); }   // 강제 닫기 확인 지문의 한 줄 (번호 · 줄 번호 · 수량/취소 · 닫힘 · 기준 줄의 줄 수)
+// 발행해도 되는 전표인가: { ok [, note] } | { ok:false, why [, open] [, force:{ no, n, live, qty, last, recent, sig, reclose }] }
+function qsSlipPrintable(txId, docs){
+  const ds = docs || qsSlipDocs(txId); if(!ds.length) return { ok: false, why: '전표의 줄이 없습니다' };
+  const no = ds[0].tx_no || txId; const ans = ds.filter(x => +x.tx_line === 1); const an = ans.length === 1 ? ans[0] : null;
+  const live = ds.filter(x => !x.void); const last = Math.max(0, ...ds.map(x => +x.ts || 0));
+  const force = { no, n: ds.length, live: live.length, qty: live.reduce((a, x) => a + (+x.qty || 0), 0), last, recent: Date.now() - last < 600000, sig: ds.map(x => _qsSigRow(x, x.id)).sort().join('|') };
+  const need = Math.max(0, ...ds.map(x => +x.tx_n || 0));
+  if(ds.length < need) return { ok: false, why: `전표 ${no} 의 줄을 아직 다 받지 못했습니다 (${ds.length}/${need}줄) — 잠시 후 다시 발행하세요` };   // 항상 먼저
+  if(ans.length > 1) return { ok: false, why: `전표 ${no} 에 첫 줄이 ${ans.length}개 있습니다 (줄 번호 겹침) — 발행하지 않습니다 · 개발자에게 알려 주세요` };
+  if(!an) return { ok: false, why: `전표 ${no} 의 첫 줄(기준 줄)을 아직 받지 못했습니다 — 잠시 후 다시 발행하세요` };
+  if(!an.tx_closed) return { ok: false, open: true, why: `전표 ${no} 은(는) 아직 닫히지 않았습니다 — 저장한 기기의 [QR 출하] 창에서 저장을 끝내고 전표를 닫은 뒤 발행하세요 (줄이 더 붙을 수 있음)`, force };
+  const n = an.tx_n; const re = Object.assign({}, force, { reclose: true });
+  if(!Number.isInteger(n) || n < 1) return { ok: false, why: `전표 ${no} 의 닫힘 기록(줄 수)이 올바르지 않습니다 — 발행하지 않습니다 · 관리책임자가 내용을 확인하고 다시 닫아야 합니다`, force: re };
+  if(ds.length !== n || +an.tx_cnt !== n) return { ok: false, why: `전표 ${no} 은(는) 닫은 뒤 줄 수가 달라졌습니다 (닫을 때 ${n}줄 · 지금 ${ds.length}줄) — 먼저 뽑은 종이와 다를 수 있어 발행하지 않습니다 · 관리책임자가 내용을 확인하고 다시 닫아야 합니다`, force: re };
+  const ls = ds.map(x => +x.tx_line || 0).sort((a, b) => a - b); if(ls.some((v, i) => v !== i + 1)) return { ok: false, why: `전표 ${no} 의 줄 번호가 겹치거나 빠졌습니다 — 발행하지 않습니다 · 개발자에게 알려 주세요` };
+  if(ds.some(x => x !== an && (x.tx_anchor ? x.tx_anchor !== an.id : !an.tx_legacy))) return { ok: false, why: `전표 ${no} 에 기준 줄이 다른 줄이 섞여 있습니다 — 발행하지 않습니다 · 관리책임자가 내용을 확인하고 다시 닫아야 합니다`, force: re };
+  if(!live.length) return { ok: false, why: `전표 ${no} 의 출하가 모두 취소되어 발행할 것이 없습니다` };
+  const fc = an.tx_force; const note = fc ? `관리자 강제 닫기 (${fc.by || ''} · ${fmtDate(fc.ts)} ${fmtTime(fc.ts)})` : '';
+  return note ? { ok: true, note } : { ok: true };
+}
+// 출하 내역 표시용: 전표가 발행할 수 없는 상태면 그 이유(짧은 표시) — 화면을 한 번 그리는 동안만 계산 결과를 같이 씀(그린 뒤 버림)
+//   원장 변경 번호(DB._rev)로 기억하면 안 됨: 서버 알림으로 들어온 변경은 그 번호를 올리지 않아, 닫힌 뒤에도 「(닫히지 않음)」 이 남음(실제 브라우저 시험 G1b 에서 발견)
+let _qsOpenMemo = null;
+function qsSlipChip(txId){
+  if(!_qsOpenMemo){ const by = {}; DB.allRaw('shipments').forEach(x => { if(x.tx_id) (by[x.tx_id] = by[x.tx_id] || []).push(x); }); _qsOpenMemo = { by, st: {} }; Promise.resolve().then(() => { _qsOpenMemo = null; }); }
+  const m = _qsOpenMemo; if(!(txId in m.st)){ const pr = qsSlipPrintable(txId, m.by[txId] || []); m.st[txId] = pr.ok ? null : { open: !!pr.open, why: pr.why || '' }; }
+  return m.st[txId];
+}
+// 닫아도 되는가 (서버에서 읽은 줄 · 이 기기 원장의 줄 공용): { error [, changed] } | { already, an } | { an, n, upd }
+//   o = { ids:[저장한 출하번호…] } 일반 닫기(저장한 기기) | { force:true, sig } 관리책임자 강제 닫기
+function qsCloseJudge(rows, txId, o, ts){
+  if(!rows.length) return { error: '이 전표의 줄을 찾지 못했습니다 — 닫지 않았습니다' };
+  const ans = rows.filter(x => +x.tx_line === 1); if(ans.length !== 1) return { error: ans.length ? '전표에 첫 줄이 여러 개 있습니다 (줄 번호 겹침) — 닫지 않았습니다 · 개발자에게 알려 주세요' : '전표의 첫 줄(기준 줄)을 찾지 못했습니다 — 닫지 않았습니다' };
+  const an = ans[0], n = rows.length;
+  if(rows.some(x => x.tx_id !== txId)) return { error: '다른 전표의 줄이 섞여 있습니다 — 닫지 않았습니다' };
+  const ls = rows.map(x => +x.tx_line || 0).sort((a, b) => a - b); if(ls.some((v, i) => v !== i + 1)) return { error: '전표의 줄 번호가 겹치거나 빠졌습니다 — 닫지 않았습니다 · 개발자에게 알려 주세요' };
+  if(rows.some(x => x !== an && x.tx_anchor && x.tx_anchor !== an.id)) return { error: '기준 줄이 다른 줄이 섞여 있습니다 — 닫지 않았습니다 · 개발자에게 알려 주세요' };
+  if(o.force){
+    if(rows.map(x => _qsSigRow(x, x.id)).sort().join('|') !== o.sig) return { error: '확인한 뒤 전표 내용이 바뀌었습니다 — 바뀐 내용으로 다시 확인하세요', changed: true };
+    if(Date.now() - Math.max(0, ...rows.map(x => +x.ts || 0)) < 600000) return { error: '방금(10분 이내) 저장된 전표입니다 — 저장한 기기에서 전표를 닫으세요' };
+  } else {
+    const a = rows.map(x => String(x.id)).sort().join('|'), b = (o.ids || []).map(String).sort().join('|');
+    if(a !== b) return { error: `서버에 있는 이 전표의 줄(${n}줄)과 이 기기에서 저장한 줄(${(o.ids || []).length}줄)이 다릅니다 — 닫지 않았습니다 · 출하 내역을 확인하세요`, changed: true };
+    if(an.tx_closed) return (+an.tx_n === n && +an.tx_cnt === n) ? { already: true, an } : { error: '이미 닫힌 전표인데 줄 수 기록이 실제와 다릅니다 — 관리책임자가 출하 내역에서 확인해야 합니다' };
+    if(an.tx_cnt != null && +an.tx_cnt !== n) return { error: `서버의 전표 줄 수 기록(${+an.tx_cnt})과 실제 줄 수(${n})가 다릅니다 — 닫지 않았습니다 · 관리책임자가 출하 내역에서 확인해야 합니다` };
+  }
+  const legacy = an.tx_cnt == null, noAnchor = rows.some(x => x !== an && !x.tx_anchor);
+  const upd = Object.assign({ tx_closed: ts, tx_n: n }, (legacy || o.force) ? { tx_cnt: n } : {}, noAnchor ? { tx_legacy: 1 } : {}, o.force ? { tx_force: { by: SESSION.user || '', ts } } : {});
+  return { an, n, upd };
+}
+/* 전표 닫기 1벌 (일반 닫기 · 강제 닫기 공용 — 다른 점은 권한 · 확인 창의 지문 · 10분 제한 · 기록 tx_force 뿐 · GPT [A1])
+   · 서버 저장: ① 서버에서 그 전표의 문서를 모두 읽어 판정(qsCloseJudge) ② 트랜잭션에서 기준 줄을 다시 읽어 그 사이 줄이 붙었거나(tx_cnt 달라짐) 닫혔으면 닫지 않음(강제 닫기는 모든 줄을 다시 읽어 지문 대조)
+     ③ 기준 줄에 닫힘 표시를 씀 → 서버가 확정한 뒤에만 성공을 돌려줌 (연결이 없으면 실패 = 닫지 않음 · 임시 전표 그대로)
+   · 이 기기 저장: 저장소의 최신 원장을 당겨온 뒤 같은 판정 → 기준 줄에 기록 (저장소에 실제로 적혔는지 확인) */
+async function qsCloseSlip(txId, o){
+  o = o || {};
+  if(!txId) return { error: '전표 번호가 없습니다' };
+  if(o.force && !(SESSION.role === 'manager' || SESSION.role === 'vendor')) return { error: '관리책임자만 할 수 있습니다' };
+  if(!localLedgerFresh()) return { error: '이 기기 저장소의 최신 자료를 읽지 못했습니다 — 닫지 않았습니다 (새로고침 후 다시)' };
+  if(o.force){ const pr = qsSlipPrintable(txId); if(pr.ok) return { ok: true, n: 0, already: true }; if(!pr.force) return { error: pr.why }; if(pr.force.recent) return { error: '방금(10분 이내) 저장된 전표입니다 — 저장한 기기에서 전표를 닫으세요' }; if(!o.sig || o.sig !== pr.force.sig) return { error: '확인한 뒤 전표 내용이 바뀌었습니다 — 바뀐 내용으로 다시 확인하세요', changed: true }; }
+  const A = _ACTIVE_ADAPTER, ts = Date.now();
+  if(!(A && A.name === 'firestore' && A._fs)){
+    const j = qsCloseJudge(qsSlipDocs(txId), txId, o, ts); if(j.error) return j; if(j.already) return { ok: true, n: 0, already: true, force: j.an.tx_force || null };
+    let res; try { res = DB.group(() => { if(!DB.set('shipments', j.an.id, j.upd)) throw new Error('전표 닫힘 표시 저장이 거부되었습니다 (권한 확인)'); }); } catch(e){ return { error: `${e.message} — 닫지 않았습니다` }; }
+    let persisted = true; try { if(A && A.name === 'local' && typeof A.flush === 'function'){ A.flush(); persisted = A._lastOk !== false; } } catch(e){ persisted = false; }
+    if(!persisted){ try { res.rollbackLocal(); } catch(e){} try { A.flush(); } catch(e){} return { error: '이 기기 저장 공간에 기록하지 못했습니다 (용량 부족 등) — 닫지 않았습니다' }; }
+    return { ok: true, n: j.n };
+  }
+  const fs = A._fs, col = fs.collection('shipments'); const rowsOf = sns => sns.filter(sn => _snapLive(sn)).map(sn => Object.assign({}, _snapData(sn) || {}, { id: sn.id }));
+  let j;
+  try { const qs = await col.where('tx_id', '==', txId).get({ source: 'server' }); const sns = []; qs.forEach(sn => sns.push(sn)); j = qsCloseJudge(rowsOf(sns), txId, o, ts); j.ids = sns.filter(sn => _snapLive(sn)).map(sn => sn.id); }
+  catch(e){ return { error: '서버에 연결할 수 없어 전표 내용을 확인하지 못했습니다 — 닫지 않았습니다 (연결 후 다시)' }; }
+  if(j.error) return (j.changed && o.force) ? { error: '서버의 전표 내용이 확인한 내용과 다릅니다 — 닫지 않았습니다 · 이 화면이 최신 자료를 받은 뒤 다시 확인하세요', changed: true } : j;
+  const seen = (t) => { const x = DB.allRaw('shipments').find(y => y.id === j.an.id) || {}; return t ? x.tx_closed === t : !!x.tx_closed; };
+  const waitSeen = async (t) => { for(let i = 0; i < 75 && !seen(t); i++) await new Promise(r => setTimeout(r, 200)); return seen(t); };   // 서버에 확정된 닫힘 표시가 이 기기 원장에 도착할 때까지 (최대 15초)
+  if(j.already){ await waitSeen(0); return { ok: true, n: 0, already: true, force: j.an.tx_force || null, srv: true }; }
+  let out;
+  try { out = await fs.runTransaction(async tx => {
+      const a = _snapData(await tx.get(col.doc(String(j.an.id))));
+      if(!a || a.tx_id !== txId || +a.tx_line !== 1) return { changed: true };
+      if((a.tx_cnt == null ? null : +a.tx_cnt) !== (j.an.tx_cnt == null ? null : +j.an.tx_cnt)) return { changed: true };   // 읽은 뒤 줄이 붙음
+      if(!!a.tx_closed !== !!j.an.tx_closed || (a.tx_closed && a.tx_closed !== j.an.tx_closed)) return o.force ? { changed: true } : { already: true };
+      if(o.force){ const sns = []; for(const id of j.ids) sns.push(await tx.get(col.doc(String(id)))); if(rowsOf(sns).map(x => _qsSigRow(x, x.id)).sort().join('|') !== o.sig) return { changed: true }; }   // 강제 닫기 = 모든 줄을 다시 읽어 확인 창의 지문과 대조 (그 사이 취소·정정 포함)
+      tx.update(col.doc(String(j.an.id)), j.upd);
+      return { ok: true }; }); }
+  catch(e){ return { error: `서버에 닫힘 표시를 쓰지 못했습니다 (${(e && e.code) || '연결 확인'}) — 닫지 않았습니다` }; }
+  if(!out || out.changed) return { error: o.force ? '서버의 전표 내용이 확인한 내용과 다릅니다 — 닫지 않았습니다 · 이 화면이 최신 자료를 받은 뒤 다시 확인하세요' : '닫는 사이 서버의 전표 내용이 바뀌었습니다 — 닫지 않았습니다 · 다시 눌러 확인하세요', changed: true };
+  if(out.already){ await waitSeen(0); return { ok: true, n: 0, already: true, srv: true }; }
+  const ok = await waitSeen(ts);
+  if(!ok && o.force) return { error: '서버에는 닫았습니다 — 이 화면이 그 결과를 아직 받지 못했습니다 · 잠시 후 [명세서] 를 다시 누르세요', closedSrv: true };
+  return { ok: true, n: j.n, srv: true, late: !ok };
+}
+// 닫히지 않은(또는 닫힘 기록이 맞지 않는) 전표의 안내 창 — 관리책임자 = 서버에 있는 줄을 확인하고 강제 닫기 (저장한 기기를 더 쓸 수 없을 때만 · 마지막 저장 10분 뒤부터 · 기록 남김)
+function qsForceCloseAsk(txId, after){
+  const pr = qsSlipPrintable(txId); if(pr.ok){ if(after) after(); return; } const f = pr.force; if(!f){ toast(pr.why, 'warn', 8000); return; }
+  const mgr = SESSION.role === 'manager' || SESSION.role === 'vendor';
+  openModal(`<h2>${f.reclose ? '전표를 다시 확인해야 합니다' : '전표가 아직 닫히지 않았습니다'} <button class="x" onclick="closeModal()">${ico('x')}</button></h2><div class="body">
+    <div style="font-size:13px;line-height:1.7">전표 <b class="mono">${_esc(f.no)}</b> — 서버에 있는 줄 <b>${f.live}줄 · ${f.qty.toLocaleString()} ea</b>${f.n > f.live ? ` (취소 ${f.n - f.live}줄 제외)` : ''} · 마지막 저장 ${fmtDate(f.last)} ${fmtTime(f.last)}</div>
+    <div class="m-ban amber" style="margin-top:8px;font-size:12.5px;line-height:1.6">${f.reclose ? _esc(pr.why) : '저장한 기기(폰)의 <b>[QR 출하]</b> 창에서 저장을 끝내고 전표를 닫으면 여기서 바로 발행됩니다. 지금 발행하면 줄이 빠진 거래명세서가 나갈 수 있어 막아 두었습니다.'}</div>
+    ${mgr && f.recent ? `<div style="margin-top:8px;font-size:12px;color:var(--sub)">방금(10분 이내) 저장된 전표입니다 — 저장한 기기에서 전표를 닫으세요. (기기를 더 쓸 수 없는 경우의 관리책임자 닫기는 마지막 저장 10분 뒤부터)</div>` : mgr ? `<div style="margin-top:10px;border-top:1px dashed var(--line);padding-top:10px;font-size:12.5px;line-height:1.6">${f.reclose ? '<b>관리책임자 확인</b>' : '<b>저장한 기기를 더 쓸 수 없는 경우에만</b> (기기 분실·브라우저 자료 삭제)'} — 관리책임자가 위 줄 수·수량이 실제 출하와 맞는지 확인한 뒤 닫을 수 있습니다. 닫은 기록(이름·시각)이 남고 거래명세서에 찍힙니다.
+      <label style="display:flex;gap:6px;align-items:flex-start;margin-top:6px;cursor:pointer"><input type="checkbox" id="qs-fc-chk" style="width:auto;margin-top:3px"> <span>${f.reclose ? '' : '저장한 기기에서 닫을 수 없음을 확인했고, '}위 ${f.live}줄 · ${f.qty.toLocaleString()} ea 가 실제 출하와 맞습니다</span></label></div>` : `<div style="margin-top:8px;font-size:12px;color:var(--sub)">${f.reclose ? '관리책임자에게 알려 주세요 (관리책임자가 확인 후 다시 닫을 수 있습니다).' : '저장한 기기를 더 쓸 수 없으면 관리책임자에게 알려 주세요 (관리책임자가 확인 후 닫을 수 있습니다).'}</div>`}
+    <div class="actions"><button class="btn" onclick="closeModal()">닫기</button>${mgr && !f.recent ? `<button class="btn" id="qs-fc-ok" disabled>확인하고 닫기 (관리책임자)</button>` : ''}</div></div>`);
+  const ck = document.getElementById('qs-fc-chk'), ok = document.getElementById('qs-fc-ok');
+  if(ck && ok){ ck.onchange = () => { ok.disabled = !ck.checked; }; ok.onclick = async () => {
+    if(!ck.checked || ok.dataset.busy) return; ok.dataset.busy = '1'; ok.disabled = true; ok.textContent = '확인 중…';
+    let r; try { r = await qsCloseSlip(txId, { force: true, sig: f.sig }); } catch(e){ r = { error: '확인하지 못했습니다 — 닫지 않았습니다' }; }
+    if(document.getElementById('qs-fc-ok') !== ok){ if(r && r.ok && !r.already){ toast(`전표 ${f.no} 을(를) 닫았습니다 (관리자 강제 닫기)`, 'ok', 5000); try { router(); } catch(e){} } return; }   // 확인하는 사이 창이 닫혔거나 바뀜 = 발행으로 이어가지 않음
+    delete ok.dataset.busy; ok.textContent = '확인하고 닫기 (관리책임자)'; ok.disabled = !ck.checked;
+    if(r.changed){ toast(r.error, 'warn', 8000); closeModal(); qsForceCloseAsk(txId, after); return; }
+    if(r.closedSrv){ toast(r.error, 'warn', 9000); closeModal(); try { router(); } catch(e){} return; }
+    if(r.error){ toast(r.error, 'warn', 7000); return; }
+    closeModal(); toast(r.already ? `전표 ${f.no} 은(는) 그 사이 저장한 기기에서 닫혔습니다 — 닫힌 내용 그대로 발행합니다` : `전표 ${f.no} 을(를) 닫았습니다 (관리자 강제 닫기)`, r.already ? 'warn' : 'ok', 6000); try { router(); } catch(e){} if(after) after(); }; }
+}
 // 전표 단위 거래명세서 (언제 뽑아도 같은 번호·같은 출하일 · 취소된 줄은 빼고 알림)
 function printTxSlip(txId){
+  const pr = qsSlipPrintable(txId); if(!pr.ok){ toast(pr.why, 'warn', 9000); if(pr.force) qsForceCloseAsk(txId, () => printTxSlip(txId)); return; }   // ★ v0.40.50 (G7) — 닫히지 않은 전표 = 어느 기기에서도 발행 안 함
   const ids = qsSlipIds(txId); if(!ids.length){ toast('이 전표의 유효한 출하가 없습니다 (모두 취소됨)', 'warn'); return; }
   const voids = DB.allRaw('shipments').filter(x => x.tx_id === txId && x.void).length; if(voids) toast(`취소된 줄 ${voids}건은 빼고 발행합니다`, 'warn', 4000);
   printForm.tx(ids);
@@ -18201,7 +18358,7 @@ function qsOwnTry(){   // 'held'(이 탭이 잡음) · 'denied'(다른 탭이 �
 function qsOwnRelease(tok){ if(String(window._qsTok) === String(tok) && _qsOwn.release) _qsOwn.release(); }   // 이 탭에서 가장 나중에 연 QR 창이 닫힐 때만 놓음
 function qsWithLock(fn){ return (async () => { if(!_qsOwn.held) return { ran: false }; await fn(); return { ran: true }; })(); }   // 임시 전표를 바꾸는 비동기 작업 = 이 탭이 창을 잡고 있을 때만
 function openQrShip(){
-  let d = qsDraftLoad(), cam = null, busy = false, cur = null, checking = false, runEnd = null, lastTxt = '', lastAt = 0, own = 'pending'; _qsSeen = _qsRaw();
+  let d = qsDraftLoad(), cam = null, busy = false, cur = null, checking = false, closing = false, runEnd = null, lastTxt = '', lastAt = 0, own = 'pending'; _qsSeen = _qsRaw();
   const ro = () => own !== 'held';   // 이 탭이 QR 출하 창을 잡지 못함 = 읽기 전용
   const put = () => { if(!alive() || ro()) return false; return qsDraftSave(d) === true; };   // ★ GPT 4차 — 임시 전표 쓰기는 「살아 있는 창 + 이 탭이 잡고 있음」 일 때만 (읽기 전용 탭·닫힌 창은 쓰지 않음)
   const endRun = () => { const f = runEnd; runEnd = null; if(f){ try { f(); } catch(e){} } };   // 저장 한 차례 끝 = 탭 사이 잠금 풀기
@@ -18328,10 +18485,22 @@ function openQrShip(){
     try { scanFeedback(); } catch(e){}
     say(`담았습니다 — ${r.line.plot} · ${r.line.qty.toLocaleString()} ea${r.more ? ' · LOT 이 남아 다른 수주에도 담을 수 있습니다' : ''}`, 'ok', more); draw(); return r;
   };
-  const closeSlip = () => {
-    const saved = d.lines.filter(l => l.st === 'saved'); if(!saved.length) return;
+  // ★ v0.40.50 (G7 · GPT [A6]) — 이 전표가 다른 곳에서 이미 닫혔으면(관리자 강제 닫기 · 이 기기가 닫았는데 창이 먼저 닫힌 경우) 더 붙이지 않음: 저장된 줄은 그 전표에 두고 임시 전표에서 빼고, 남은 줄은 새 전표 번호로 · 결과 미확인 줄이 있으면 그대로 둠(같은 요청으로만 해소)
+  const detach = () => { if(!d.tx_id || closing || d.lines.some(held)) return false; let an = null; try { an = qsAnchorOf(qsSlipDocs(d.tx_id)); } catch(e){} if(!an || !an.tx_closed) return false;
+    const old = d.tx_no; d.lines = d.lines.filter(l => l.st !== 'saved'); d.lines.forEach(l => { l.tx_line = null; if(l.st === 'rej' && /이 전표는 이미 닫혔습니다/.test(l.why || '')){ l.st = 'new'; l.why = ''; delete l._tried; } }); d.tx_id = null; d.tx_no = null; d.tx_date = null;
+    if(!d.lines.length){ qsDraftClear(); d = qsDraftNew(); } else put();
+    say(`전표 ${old || ''} 은(는) 이미 닫혔습니다${d.lines.length ? ' — 남은 줄은 새 전표로 저장됩니다' : ''}`, 'warn'); draw(); return true; };
+  /* ★ v0.40.50 (G7 · GPT [A1]) — 전표 닫기 = 서버에 닫힘 표시가 확정된 뒤에만 「저장 완료」 (qsCloseSlip · 이 전표의 줄 = 이 창이 저장한 줄과 같을 때만)
+     · 확정하지 못하면(연결 없음·서버 내용 다름) 임시 전표를 지우지 않고 안내 → [저장된 줄로 전표 닫기] 로 다시 · 닫는 중 창이 닫히면 임시 전표가 남고, 다시 열 때 이미 닫혔으면 정리(detach) */
+  const closeSlip = async () => {
+    const saved = d.lines.filter(l => l.st === 'saved'); if(!saved.length || closing) return;
     if(d.lines.some(held)){ say('결과 확인이 필요한 줄이 있습니다 — 먼저 [출하 저장] 으로 확인하세요 (확인 전에는 전표를 닫지 않습니다)', 'warn'); return; }
-    const txId = d.tx_id, no = d.tx_no, q = saved.reduce((a, l) => a + (+l.qty || 0), 0), cust = qsCustLabel(d.cust);
+    const txId = d.tx_id, no = d.tx_no, q = saved.reduce((a, l) => a + (+l.qty || 0), 0), cust = qsCustLabel(d.cust), d0 = d;
+    closing = true; busy = true; box.querySelectorAll('#qs-in, .qs-act, #qs-save, #qs-lines input, #qs-lines button').forEach(el => { el.disabled = true; }); say('전표를 닫는 중… (닫힘 표시를 확인합니다)');
+    let cr; try { cr = await qsCloseSlip(txId, { ids: saved.map(l => l.rid) }); } catch(e){ cr = { error: '전표를 닫지 못했습니다 — 다시 눌러 주세요' }; }
+    closing = false; busy = false;
+    if(!alive() || d !== d0) return;   // 닫는 사이 창이 닫힘 = 임시 전표 그대로 (다시 열 때 정리)
+    if(!cr || !cr.ok){ unlock(); draw(); say(((cr && cr.error) || '전표를 닫지 못했습니다') + ' · 저장된 줄은 그대로 있습니다 — [저장된 줄로 전표 닫기] 를 다시 누르세요', 'warn'); return; }
     qsDraftClear(); die();
     try { closingWarnIfClosed('sales', Date.now(), '출하 등록'); } catch(e){}
     openModal(`<h2>출하 저장 완료 <button class="x" onclick="closeModal();router()">${ico('x')}</button></h2><div class="body">
@@ -18357,10 +18526,10 @@ function openQrShip(){
     if(!alive()){ busy = false; cur = null; endRun(); return; }   // ★ GPT 3차 — 닫힌 창에 늦게 온 결과(성공·실패)는 임시 전표를 건드리지 않음 → 줄은 「보내는 중」 으로 남고 다시 열 때 서버에 물어 확정
     const l = cur && d.lines.find(x => x.k === cur); cur = null;
     if(l){ if(ok){ l.st = 'saved'; l.why = ''; l.absent = false; }
-      else if(l.resent){ l.st = 'unk'; l.absent = false; l.why = '다시 보낸 요청이 거절되었습니다 (' + (why || '저장 거부') + ') — 처음 보낸 요청의 결과는 아직 모릅니다 · 출하번호·요청 번호 유지'; }   // ★ GPT 5차 — 재전송 거절은 처음 요청의 미반영을 뜻하지 않음 → 식별자 보존(새 번호 발급 없음)
-      else { l.st = 'rej'; l.why = why || '저장 거부'; l.rid = null; l.reqId = null; l.req = null; l.tx_line = null; l.absent = false; }
+      else if(l.resent && !/이 전표는 이미 닫혔습니다|전표의 줄 번호가 서버와 다릅니다|이 전표의 첫 줄을 서버에서 찾지 못했습니다|이전 버전에서 시작한 전표/.test(why || '')){ l.st = 'unk'; l.absent = false; l.why = '다시 보낸 요청이 거절되었습니다 (' + (why || '저장 거부') + ') — 처음 보낸 요청의 결과는 아직 모릅니다 · 출하번호·요청 번호 유지'; }   // ★ GPT 5차 — 재전송 거절은 처음 요청의 미반영을 뜻하지 않음 → 식별자 보존(새 번호 발급 없음)
+      else { l.st = 'rej'; l.why = why || '저장 거부'; l.rid = null; l.reqId = null; l.req = null; l.tx_line = null; l.absent = false; l.resent = false; }   // ★ v0.40.50 (G7) — 「전표가 닫힘·줄 번호 다름」 거절 = 서버 트랜잭션이 그 출하번호가 없음을 확인한 뒤 기준 줄 때문에 거절한 것이고, 처음 요청도 같은 기준 줄 확인을 거치므로 앞으로도 반영될 수 없음 → 줄을 풀어 다시 저장
       put(); }
-    if(l && !ok && l.resent && busy){ unlock(); draw(); return halt('다시 보낸 요청이 거절되었습니다 — 결과를 모르는 줄이 남아 다음 줄은 보내지 않았습니다'); }
+    if(l && !ok && l.st === 'unk' && busy){ unlock(); draw(); return halt('다시 보낸 요청이 거절되었습니다 — 결과를 모르는 줄이 남아 다음 줄은 보내지 않았습니다'); }
     if(alive()){ const st = $('rq-st'); if(st && ok) st.textContent = ''; unlock(); }   // 요청 처리기가 잠근 입력 풀기 (줄은 draw 가 다시 그림)
     draw();
     if(busy) setTimeout(next, 0);
@@ -18370,10 +18539,10 @@ function openQrShip(){
     onDone: () => { if(!ro()) lineDone(true); }, onFail: (why) => { if(!ro()) lineDone(false, '서버가 받지 않았습니다 (' + why + ')'); },
     onStuck: () => { if(!alive() || ro()) return; if(cur || busy) halt('서버 결과를 확인하지 못했습니다 — 위 안내의 [서버 결과 확인] 을 누르거나, 연결 뒤 이 창을 다시 여세요 (그 전에는 다음 줄을 보내지 않습니다)'); },   // 결과 불명·요청 불일치 = 요청 기록이 남음 → 멈춤
     onApplied: (p) => { if(!alive() || ro()) return; const l = d.lines.find(x => x.rid && x.rid === p.rid && !!x.reqId && x.reqId === p.reqId); if(l && l.st !== 'saved'){ l.st = 'saved'; l.why = ''; l.absent = false; put(); } if(cur && l && l.k === cur){ lineDone(true); } else { unlock(); draw(); } },   // [서버 결과 확인] 으로 요청 일치가 확인된 줄
-    resendWrite: (p) => { if(!alive() || ro()) return { error: '창이 닫혔습니다' }; const l = d.lines.find(x => x.rid && x.rid === p.rid && !!x.reqId && x.reqId === p.reqId); if(l){ cur = l.k; l.st = 'sending'; put(); } const r = shipSaveLine(p.vals, p, guard); if(!r || r.error || r.ok === false){ cur = null; sync(); draw(); } return r; } });
+    resendWrite: (p) => { if(!alive() || ro()) return { error: '창이 닫혔습니다' }; const l = d.lines.find(x => x.rid && x.rid === p.rid && !!x.reqId && x.reqId === p.reqId); if(l){ cur = l.k; l.st = 'sending'; put(); } const r = shipSaveLine(p.vals, p, guard); if(r && r.slipClosed && l){ cur = null; l.st = 'rej'; l.why = r.error; l.rid = null; l.reqId = null; l.req = null; l.tx_line = null; l.absent = false; l.resent = false; put(); try { guard.check(); } catch(e){} unlock(); if(!detach()) draw(); return r; }   /* ★ v0.40.50 (G7) — 닫힌 전표의 미확정 요청(서버에 없음 확인됨) = 요청 기록을 정리하고 줄을 풀어 새 전표로 */ if(!r || r.error || r.ok === false){ cur = null; sync(); draw(); } return r; } });
   const next = async () => {
     if(!alive()){ busy = false; endRun(); return; }
-    sync();
+    sync(); detach();
     if(guard.pending()) return halt('이전 출하 요청의 결과를 먼저 확인하세요');
     // ① 결과 미확인 줄부터: 서버에 물어 확정 → 서버에 없을 때만 「같은 요청」 으로 다시 보냄 · 풀리지 않으면 멈춤
     const u = d.lines.find(x => x.st === 'unk');
@@ -18385,6 +18554,7 @@ function openQrShip(){
       if(!u.req || !u.req.vals || !u.reqId){ u.why = '요청 기록이 없어 자동으로 다시 보낼 수 없습니다 — 출하 내역에서 이 LOT 의 출하를 확인하고 개발자에게 알려 주세요'; put(); return halt('결과를 모르는 줄에 요청 기록이 없습니다 — 새 번호로 보내지 않고 멈춥니다'); }   // 식별자를 비우지 않음 (새 번호 발급 금지)
       u.st = 'sending'; u.why = ''; u.absent = false; cur = u.k; put(); draw();
       const rr = shipSaveLine(u.req.vals, u.req, guard);   // 다시 보내기 = 처음 요청 그대로 (출하번호·요청 번호·파렛트 번호·확정값 · 기준정보가 바뀌었으면 「요청 내용 불일치」 로 멈춤)
+      if(cur === u.k && rr && rr.slipClosed){ cur = null; u.st = 'rej'; u.why = rr.error; u.rid = null; u.reqId = null; u.req = null; u.tx_line = null; u.absent = false; u.resent = false; put(); draw(); return setTimeout(next, 0); }   // ★ v0.40.50 (G7) — 닫힌 전표의 미확정 줄(서버에 없음 확인됨) = 풀어서 새 전표로
       if(cur === u.k && (!rr || rr.error || rr.ok === false)){ u.st = 'unk'; u.absent = false; u.why = ((rr && rr.error) || '다시 보내지 못했습니다') + ' · 앞서 보낸 요청의 결과는 확정되지 않았습니다'; return halt('결과 확인이 필요한 줄을 다시 보내지 못했습니다 — 다음 줄은 보내지 않았습니다'); }
       return;
     }
@@ -18395,11 +18565,16 @@ function openQrShip(){
     const mx = qsLineMax(d, l);
     if(!Number.isInteger(+l.qty) || +l.qty < 1 || +l.qty > mx){ l.st = 'rej'; l.why = mx > 0 ? `수량 한도 초과 — 지금 가능 ${mx.toLocaleString()} ea` : '출하 가능 수량이 없습니다'; put(); draw(); return setTimeout(next, 0); }
     if(!d.tx_id){ d.tx_date = fmtDate(Date.now()); d.tx_id = 'TQ-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 8).toUpperCase(); d.tx_no = qsTxNoNew(d.tx_date); }
-    l.rid = null; l.reqId = null; l.req = null; l.resent = false; l.sentAt = 0; l.tx_line = 1 + Math.max(0, ...d.lines.filter(x => x !== l).map(x => +x.tx_line || 0));
+    // ★ v0.40.50 (G7 · GPT [A2]) — 줄 번호 = 기준 줄(첫 줄)의 줄 수 + 1 (이 기기 원장의 기준 줄과 임시 전표 중 큰 쪽 — 서버가 「서버 줄 수 + 1」 인지 다시 확인) · 둘째 줄부터 기준 줄의 출하번호를 함께 보냄
+    let _an = null; try { _an = qsAnchorOf(qsSlipDocs(d.tx_id)); } catch(e){}
+    l.rid = null; l.reqId = null; l.req = null; l.resent = false; l.sentAt = 0; l.tx_line = 1 + Math.max(_an ? (+_an.tx_cnt || 0) : 0, ...d.lines.filter(x => x !== l).map(x => +x.tx_line || 0));
+    const _aid = l.tx_line > 1 ? ((_an && _an.id) || (d.lines.find(x => x !== l && x.st === 'saved' && +x.tx_line === 1) || {}).rid || null) : null;
+    if(l.tx_line > 1 && !_aid){ l.st = 'rej'; l.tx_line = null; l.why = '이 전표의 첫 줄을 찾지 못했습니다 — 화면을 새로 고친 뒤 다시 저장하세요'; put(); draw(); return setTimeout(next, 0); }
     l.st = 'sending'; l.why = ''; cur = l.k; put(); draw();
-    const r = shipSaveLine({ so_id: l.so_id, plot: l.plot, qty: +l.qty, plt: +l.plt || 0, pack_qty_actual: l.pack || null /* sync() 가 방금 품번 기준정보로 맞춘 값 */, tx_id: d.tx_id, tx_no: d.tx_no, tx_line: l.tx_line, tx_date: d.tx_date, tx_cust: d.cust || null, via: 'qr' }, null, guard);
+    const r = shipSaveLine({ so_id: l.so_id, plot: l.plot, qty: +l.qty, plt: +l.plt || 0, pack_qty_actual: l.pack || null /* sync() 가 방금 품번 기준정보로 맞춘 값 */, tx_id: d.tx_id, tx_no: d.tx_no, tx_line: l.tx_line, tx_date: d.tx_date, tx_cust: d.cust || null, via: 'qr', ...(_aid ? { tx_anchor: _aid } : {}) }, null, guard);
     if(cur === l.k && (!r || r.error || r.ok === false)){   // 보내지 않았거나 이 기기에서 바로 거부됨 (요청 기록 없음)
       cur = null; l.st = 'rej'; l.rid = null; l.reqId = null; l.req = null; l.tx_line = null; l.why = (r && r.error) || ($('rq-st') || {}).textContent || '저장하지 못했습니다'; put(); draw();
+      if(r && r.slipClosed) detach();   // 이 기기 원장이 닫힘을 알고 있음 → 남은 줄을 새 전표로 (이 줄 포함 · 같은 차례에 이어서 저장)
       if(guard.pending()) return halt('');
       setTimeout(next, 0);
     }
@@ -18429,7 +18604,8 @@ function openQrShip(){
     if(!alive()) return; box.dataset.qsReady = '1';
     if(ro()){ draw(); return; }
     d = qsDraftLoad(); _qsSeen = _qsRaw(); sync(); draw(); unlock();
-    if(d.lines.length) say(`이 기기에 담아 둔 ${d.lines.length}줄을 불러왔습니다`, '');
+    let _dt = false; try { _dt = detach(); } catch(e){}   // ★ v0.40.50 (G7) — 그 사이 닫힌 전표(강제 닫기 · 닫는 중 창이 닫힌 경우)면 정리
+    if(!_dt && d.lines.length) say(d.lines.some(l => l.st === 'saved') && !qsPending(d).length && !d.lines.some(held) ? `저장된 ${d.lines.filter(l => l.st === 'saved').length}줄의 전표가 아직 닫히지 않았습니다 — [저장된 줄로 전표 닫기] 를 눌러 끝내세요 (닫아야 거래명세서를 뽑을 수 있습니다)` : `이 기기에 담아 둔 ${d.lines.length}줄을 불러왔습니다`, d.lines.some(l => l.st === 'saved') && !qsPending(d).length ? 'warn' : '');
     verify();
   };
   function acquire(){ own = qsOwnTry(); box.dataset.qsReady = '0'; if(own === 'pending'){ const pr = _qsOwn.pending; draw(); (pr || Promise.resolve('denied')).then(v => { if(!alive()){ if(v === 'held') qsOwnRelease(myTok); return; } own = v; ready(); }); } else ready(); }
@@ -18541,7 +18717,7 @@ VIEWS.ship = () => {
             : `${docEditBtn('shipments', s.id)} <button class="btn ghost" onclick="VIEWS._printStmt('${s.id}')">${ico('print')}명세서</button> ${clToggleBtn('shipments', s)} <button class="btn ghost" data-sh-void="${_esc(s.id)}" style="color:var(--red)">${ico('x')}취소</button>`;
           return `<tr style="${rowStyle}">
             <td class="muted" style="white-space:nowrap">${fmtDate(s.ts)} ${fmtTime(s.ts)}${voidBadge}${clBadge(s)}</td>
-            <td style="white-space:nowrap">${s.so_id||'―'}${s.tx_no ? `<div class="mono" style="font-size:10px;color:var(--sub)" title="거래명세서 전표 (QR 출하)">${_esc(s.tx_no)}</div>` : ''}</td>
+            <td style="white-space:nowrap">${s.so_id||'―'}${s.tx_no ? `<div class="mono" style="font-size:10px;color:var(--sub)" title="거래명세서 전표 (QR 출하)">${_esc(s.tx_no)}${(c => c ? ` <span data-tx-open="${_esc(s.tx_id)}" style="color:var(--amber)" title="${_esc(c.why)}">${c.open ? '(닫히지 않음)' : '(확인 필요)'}</span>` : '')(qsSlipChip(s.tx_id))}</div>` : ''}</td>
             <td style="white-space:nowrap">${_esc(s.itemCode||'')}</td>
             <td>${_esc(_it.name||'')}</td>
             <td class="num">${(s.qty||0).toLocaleString()}${(s.qty_hist||[]).length ? ` <span style="color:var(--amber);cursor:help;font-size:11px" title="${_esc((s.qty_hist||[]).map(h => `${h.from} → ${h.to} ea · ${fmtDate(h.ts)} ${h.by} · ${h.reason}`).join('\n'))}">✎ 정정</span>` : ''}</td>
@@ -22305,10 +22481,11 @@ ${pg.gp.slip ? R.map(r => `<tr><td class="b">${_esc(r.lt.itemCode||'')} ${_esc(r
     if(!ships.length){ toast(_picked.length ? '선택한 출하가 취소되어 발행할 것이 없습니다' : '출력할 출하 없음','warn'); return; }
     if(ships.length < _picked.length) toast(`취소된 출하 ${_picked.length - ships.length}건은 빼고 발행합니다`, 'warn', 4000);
     // ★ v0.40.38 (GPT 검증 2차 높음) — QR 출하 전표 줄이 섞여 있으면: 닫지 않은 전표 = 발행 안 함 · 전표는 통째로(고르지 않은 같은 전표 줄도 포함)
-    const _txIds = [...new Set(ships.filter(x => x.tx_id).map(x => x.tx_id))];
+    const _txIds = [...new Set(ships.filter(x => x.tx_id).map(x => x.tx_id))]; const _txNotes = {};
     if(_txIds.length){
       if(isPhoneDevice()){ toast('QR 출하 전표의 출력은 PC 에서 하세요 (폰은 저장까지만)', 'warn', 5000); return; }   // 사용자 요청 2026-11-27 — 폰은 저장만 · 문서 출력은 PC
       try { const dr = qsDraftLoad(); if(dr.tx_id && _txIds.includes(dr.tx_id)){ toast('이 전표는 아직 닫지 않았습니다 — [QR 출하] 창에서 저장을 끝내고 전표를 닫은 뒤 발행하세요 (줄이 더 붙을 수 있음)', 'warn', 7000); return; } } catch(e){}
+      for(const tid of _txIds){ const pr = qsSlipPrintable(tid); if(!pr.ok){ toast(pr.why, 'warn', 9000); if(pr.force) qsForceCloseAsk(tid, () => printForm.tx(shipmentIds)); return; } if(pr.note) _txNotes[tid] = pr.note; }   // ★ v0.40.50 (G7) — 다른 기기에서도: 닫힘 표시가 없거나 줄 수가 안 맞는 전표가 하나라도 섞이면 아무것도 발행하지 않음(부분 발행 없음)
       const _have = new Set(ships.map(x => x.id)); let _add = 0;
       DB.all('shipments').forEach(x => { if(x.tx_id && _txIds.includes(x.tx_id) && !_have.has(x.id)){ ships.push(x); _have.add(x.id); _add++; } });
       if(_add) toast(`같은 전표의 나머지 ${_add}줄을 함께 발행합니다 (전표는 통째로)`, 'warn', 5000);
@@ -22469,6 +22646,7 @@ ${pg.gp.slip ? R.map(r => `<tr><td class="b">${_esc(r.lt.itemCode||'')} ${_esc(r
       if(_sl){ g.date = _sl.tx_date || fmtDate(_sl.ts); g.ships.sort((a, b) => (a.sh.tx_line || 0) - (b.sh.tx_line || 0));
         const _all = DB.allRaw('shipments'); const _v = _all.filter(x => x.tx_id === _sl.tx_id && x.void).length;
         if(_v) g.note = `재발행 — 이 전표의 ${_v}줄은 취소되어 뺐습니다 (전표 ${_sl.tx_no})`;   // ★ GPT 검증 P1 — 취소 사실을 종이에도 표기
+        if(_txNotes[_sl.tx_id]) g.note = (g.note ? g.note + ' · ' : '') + _txNotes[_sl.tx_id];   // ★ v0.40.50 (G7) — 관리자 강제 닫기 기록을 종이에도
         _dupNo = _all.some(x => x.tx_no === _sl.tx_no && x.tx_id && x.tx_id !== _sl.tx_id);   // 같은 표시 번호의 다른 전표가 있으면(기기 순번 겹침) 고유 번호 끝 4자를 붙여 구분
       }
       const txNo = _sl ? (_sl.tx_no + (_dupNo ? '·' + String(_sl.tx_id).slice(-4) : '')) : `TX-${date.replace(/-/g,'')}-${String(idx+1).padStart(2,'0')}`;
