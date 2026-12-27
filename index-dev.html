@@ -1832,11 +1832,15 @@ body.ph-ui #view table.ph-cards tr.ph-grp > td{font-size:12.5px;font-weight:800;
    단일 HTML PWA. 데이터: localStorage stub (Firestore 어댑터는 §데이터레이어 참조).
    ================================================================================================= */
 
-const APP_VERSION = 'v0.40.50';
+const APP_VERSION = 'v0.40.51';
 /* ★ v0.31.5 — 물리 삭제 허용 마스터 컬렉션 (DB.remove 가드 · firestore.rules v4 와 1:1 동기)
    원장(records/lots/orders/plans/shipments/…)은 영구 불허 — voidDoc 마킹만. */
 const MASTER_DEL_COLS = ['items','bom','materials','workers','vendors','equipments','molds','defect_types','processes','drawings','expense_categories'];
-const APP_DATE    = '2026-12-26';
+const APP_DATE    = '2026-12-27';
+/* ★ v0.40.51 (G9 최소 버전 확인) — 앱 번호: 표시 버전과 따로 가는 정수 · 올릴 때마다 반드시 늘림(줄이거나 건너뛰어 되돌아가지 않음) · 1 이상
+   서버 settings/server_rules.min_app(콘솔 전용 · 없음 또는 0 이상 정수 · 0 = 제한 없음)보다 작으면 이 화면은 저장을 스스로 막고, 규칙 개정 10 부터는 서버도 수량 누계 저장을 거부.
+   등록표(판 ↔ 번호): v0.40.51 = 4051  (다음 판을 낼 때 이 표에 한 줄 추가 · 정식용 가지치기 판도 새 번호) */
+const APP_BUILD = 4051;
 
 /* ★ v0.21.4 — 테마 (다크/라이트) · 로컬 전용 키 vela_theme · ★ v0.32.0 기본 light (디자인 리뉴얼)
    head 초기 스크립트가 <html data-theme> 이미 설정 · 여기선 토글/설정 UI 헬퍼만.
@@ -2268,6 +2272,7 @@ const _FIRESTORE_ADAPTER = {
       const last = list[list.length - 1];
       const cand = useQg ? list.filter(w => QG_COLS.includes(w.col) && w.doc) : [];
       const lotsW = useQg ? list.filter(w => w.col === 'production_lots' && w.doc) : [];
+      let sentAb = null;   // ★ v0.40.51 — 이번 요청에 앱 번호를 실었는지(거부됐을 때 규칙이 그 사이 바뀌었는지 가리는 데 씀)
       let lastPlan = null;   // 거부 이유 설명용 (서버가 규칙으로 거부한 경우 = 그 사이 다른 기기가 같은 누계를 바꿨는지 다시 확인)
       const pr0 = fs.runTransaction(async tx => {
         const snaps = await Promise.all(targets.map(r => tx.get(r)));
@@ -2310,7 +2315,8 @@ const _FIRESTORE_ADAPTER = {
           const soIds = [...new Set(plan.filter(x => x.op.w.col === 'shipments').map(soOf))];
           const sRefs = soIds.map(so => fs.collection('qty_guard').doc('S:' + so));
           const ss = await Promise.all(sRefs.map(r => tx.get(r)));
-          const opOf = x => ({ col: x.op.w.col, id: String(x.op.w.id), at: FV.serverTimestamp(), new: x.op.b == null });
+          const AB = await qgAb(); sentAb = !!AB.ab;   // ★ v0.40.51 — 서버 규칙이 앱 번호를 알 때만(rules_probe/r17-10) { ab } · 아니면 {} = 지금과 똑같은 요청
+          const opOf = x => qgOp(x.op.w.col, x.op.w.id, x.op.b == null, AB, FV);
           // ③ 서버 값으로 변경량·한도 계산 (같은 누계를 다른 기기가 먼저 쓰면 Firestore 가 이 함수를 다시 실행 → 늘어난 값으로 다시 검사)
           plan.forEach((x, i) => {
             if(newLots.some(w => String(w.id) === x.plot)) throw Object.assign(new Error(`새 LOT ${x.plot} 과 그 LOT 의 수량 문서를 한 번에 저장할 수 없습니다`), { code: 'qg-plan' });
@@ -2329,7 +2335,7 @@ const _FIRESTORE_ADAPTER = {
             const ord = DB.get('orders', so); if(d > 0 && ord && shipped > (+ord.qty || 0)) throw Object.assign(new Error(`다른 기기에서 먼저 저장되었거나 수주 잔량이 부족합니다 — 수주 ${so} 남은 ${Math.max(0, (+ord.qty || 0) - shipped + d)}ea (서버 기준)`), { code: 'qg-limit' });
             gw.push({ ref: sRefs[j], up: { shipped, ver: cur ? (+cur.ver || 0) + 1 : 1, op: opOf(x) }, upd: !!cur }); });
           newLots.forEach(w => { const r = qgRouteOf(w.doc); gw.push({ ref: fs.collection('qty_guard').doc('L:' + w.id), upd: false,
-            up: { start: r.start, prev: r.prev, next: r.next, last: r.last, inp: {}, disp: {}, rcv: {}, good: {}, rw: {}, rr: {}, hold: {}, drcv: {}, ship: 0, ver: 0 } }); });   // ★ v0.40.48 — 새 LOT 누계 = 건별 입고 누계가 빈 맵으로 있어야 (규칙 gNewLot)
+            up: { start: r.start, prev: r.prev, next: r.next, last: r.last, inp: {}, disp: {}, rcv: {}, good: {}, rw: {}, rr: {}, hold: {}, drcv: {}, ship: 0, ver: 0, ...AB } }); });   // ★ v0.40.51 — 새 LOT 누계는 op 가 없어 번호를 문서 맨 위에(규칙 gNewLot)   // ★ v0.40.48 — 새 LOT 누계 = 건별 입고 누계가 빈 맵으로 있어야 (규칙 gNewLot)
         }
         // ④ 업무 문서(+ _qg = 서버 시각 · 누계와 함께 쓰는 문서만) → 누계
         ops.forEach(o => { let data = o.data, opt = o.o;
@@ -2340,6 +2346,7 @@ const _FIRESTORE_ADAPTER = {
         return ops.length + gw.length;
       });
       // 두 기기가 같은 누계를 동시에 쓰면 늦은 쪽은 서버 규칙(누계 버전·한도)으로 거부될 수 있음 → 서버 누계를 다시 읽어 그 사이 바뀌었는지 설명 (판정은 서버 · 이 설명은 안내만)
+      if(useQg) pr0.catch(e => { try { if(/permission|insufficient/i.test(String(e && (e.code || e.message)))) MINAPP.at = 0; } catch(_){} });   // ★ v0.40.51 — 서버가 거부하면 다음 저장 때 규칙 확인을 다시(규칙이 그 사이 바뀌었을 수 있음)
       const pr = !useQg ? pr0 : pr0.catch(async e => {
         const m = String((e && (e.code || e.message)) || e);
         if(!lastPlan || !lastPlan.length || !/permission|insufficient/i.test(m)) throw e;
@@ -2350,6 +2357,8 @@ const _FIRESTORE_ADAPTER = {
               const d = (qgIsLive(x.op.a) ? +x.op.a.qty || 0 : 0) - (qgIsLive(x.op.b) ? +x.op.b.qty || 0 : 0); const shipped = (_snapLive(s) ? +_snapData(s).shipped || 0 : 0) + d;
               if(d > 0 && ord && shipped > (+ord.qty || 0)){ why = `수주 ${so} 남은 ${Math.max(0, (+ord.qty || 0) - shipped + d)}ea (서버 기준)`; break; } } } } catch(_){}
         if(why) throw Object.assign(new Error(`다른 기기에서 먼저 저장되었습니다 — ${why}`), { code: 'qg-limit' });
+        if(sentAb !== null){ let now = 'unknown'; try { now = await minAppProbe(true); } catch(_){}   // ★ v0.40.51 — 규칙이 번호를 아는지 다시 물어 봄
+          if(now !== 'unknown' && (now === 'yes') !== sentAb) throw Object.assign(new Error('서버 규칙이 방금 바뀌어 이번 저장이 거부됐습니다 (저장되지 않았습니다) — 한 번 더 저장하면 됩니다'), { code: 'qg-rules-changed' }); }
         if(lastPlan.length) throw Object.assign(new Error(`다른 기기에서 먼저 저장되었거나 서버 규칙이 거부했습니다 (${m.slice(0, 40)}) — 화면을 새로 고쳐 남은 수량을 확인하세요`), { code: 'qg-conflict' });
         throw e;
       });
@@ -3530,6 +3539,7 @@ function _fsStartSync(fs, adapter){
         const gone = chg.type === 'removed' || data === null;
         if(!isSec && !gone) (_FS_STATE.serverIds[col] = _FS_STATE.serverIds[col] || new Set()).add(String(d.id));
         if(isSec){ _secOnSnapshot(col, d.id, gone ? null : data); return; }
+        if(col === 'settings' && d.id === 'server_rules') setTimeout(() => { try { minAppBanner(); } catch(e){} }, 0);   // ★ v0.40.51 — 서버 최소 번호가 바뀌면 바로 잠금·해제(새로 고침 없이)
         if(col === 'settings' && d.id === 'server_rules' && data && data.sec_migrated === true && !adapter._secSubbed){ adapter._secSubbed = true; setTimeout(() => SEC_COLLECTIONS.forEach(c => subscribe(c, true)), 0); }   // ★ v0.39.8 — 기존 방식(복구 기기) + 이관 완료 = 단가 문서도 구독 (권한 없으면 거부 = 단가 빈칸)
         if(gone){
           delete state[col][d.id];
@@ -4162,7 +4172,7 @@ const CUTOVER_RECOVER = [
   ['업무 재개 뒤 문제', '쓰기 중지 다시 켬 → 원인 확인 · 복원이 필요하면 미리보기의 연결 검사에 따라 범위 조정 (재개 뒤 입력분은 유지됨) · 복구 기기로 복원하면 이관 완료 상태라 단가는 단가 문서로 나눠 저장됨(규칙 r16 가 원본 단가 저장 거부) → 복원 결과 「서버 원본 단가 0건」 확인 뒤에만 recovery_uid 비우기'],
 ];
 function cutoverReportText(st){   // (v0.40.18 — 단계 13: 켠 상태 점검 포함)
-  const L = ['# VELA MES 운영 전환 점검 결과', `- 시각 ${new Date(st.at).toISOString()} · 서버 ${st.project}${st.test ? ' (시험)' : ''} · 회차 ${st.run} · 앱 ${APP_VERSION}`, `- ${st.done ? '전환 완료 — 모든 단계 통과' : '진행 중 — 통과 ' + st.steps.filter(s => s.ok).length + '/' + st.steps.length}`, ''];
+  const L = ['# VELA MES 운영 전환 점검 결과', `- 시각 ${new Date(st.at).toISOString()} · 서버 ${st.project}${st.test ? ' (시험)' : ''} · 회차 ${st.run} · 앱 ${APP_VERSION}`, `- ${minAppInfo()}`, `- ${st.done ? '전환 완료 — 모든 단계 통과' : '진행 중 — 통과 ' + st.steps.filter(s => s.ok).length + '/' + st.steps.length}`, ''];
   st.steps.forEach((s, i) => L.push(`${i + 1}. [${s.ok ? '통과' : s.unlocked ? '미통과' : '잠김'}] ${s.title} — ${s.msg}`));
   L.push('', '(비밀번호·단가 값 0)'); return L.join('\n');
 }
@@ -8005,6 +8015,65 @@ function qgShipFree(g){ return qgAvail(g, g.last) - (g.ship || 0); }
 var QG_COLS = ['records', 'os_dispatches', 'os_receipts', 'shipments'];
 var QG_QTY_KEYS = { records: ['good', 'defect', 'rework', 'scrap', 'transferred', 'rework_returned', 'void'], os_dispatches: ['qty', 'void'], os_receipts: ['qty', 'good', 'defect', 'scrap', 'void'], shipments: ['qty', 'void'] };
 function qgLive(){ try { if(!DB || DB._backend !== 'firestore') return false; const s = DB.get('settings', 'server_rules'); return !!(s && s.qg_live === true); } catch(e){ return false; } }
+/* ★ v0.40.51 (G9 · SPEC 최소버전 §9~§13) — 최소 버전 확인(앱 쪽)
+   · 상태 minAppState(): off(이 기기 저장 · 체험판) / wait(서버 설정을 아직 못 읽음 — 막지 않음) / ok / old(서버 최소 번호 > 이 앱 번호) / bad(서버 최소 번호가 0 이상 정수가 아님)
+   · old · bad = 저장 관문(_permBlockWrite)과 직접 쓰는 곳(minAppGate)에서 막음 + 고정 띠 · 복구 지정 기기는 예외(규칙의 복구 예외와 같음)
+   · 번호 전송: 서버 규칙이 번호를 아는지(rules_probe/r17-10 이 읽히는지)를 서버에 직접 물어 본 뒤에만 { ab } — min_app 유무로 판단하지 않음(정책값과 규칙 지원은 다른 사실) · 모르면 지금과 똑같은 요청
+   · 한계(SPEC §10-2 M10·M14): 번호는 앱이 적어 보내는 값 = 정직한 옛 화면을 멈추는 장치 · 누계가 붙지 않는 저장은 서버가 못 막아 이 화면 잠금이 맡음 */
+var MINAPP = { probe: 'unknown', at: 0, p: null, ttl: 5 * 60 * 1000 };   // probe: 'yes' 규칙이 번호를 앎 · 'no' 모름(개정 9 이하 · 거부됨) · 'unknown' 아직/통신 오류
+function minAppState(){
+  try {
+    if(typeof DB === 'undefined' || !DB || DB._backend !== 'firestore' || isDemoMode()) return { st: 'off' };
+    const seen = !!(_FS_STATE && _FS_STATE.srvCols && _FS_STATE.srvCols.has('settings'));
+    const sr = DB.get('settings', 'server_rules');
+    if(!sr) return { st: seen ? 'ok' : 'wait', seen };
+    if(sr.recovery_uid && sr.recovery_uid === currentAuthUid()) return { st: 'ok', seen, recovery: true };   // 복구 지정 기기 = 판정 밖
+    const m = sr.min_app;
+    if(m === undefined) return { st: 'ok', seen };
+    if(!(Number.isInteger(m) && m >= 0)) return { st: 'bad', min: m, seen };
+    return { st: m > APP_BUILD ? 'old' : 'ok', min: m, seen };
+  } catch(e){ return { st: 'off' }; }
+}
+function minAppBlocked(){ const s = minAppState().st; return s === 'old' || s === 'bad'; }
+function minAppMsg(s){
+  if(s.st === 'old') return `이 화면은 옛 판입니다 — 저장이 막혀 있습니다 (이 화면 ${APP_VERSION} · 앱 번호 ${APP_BUILD} / 서버가 받는 번호 ${s.min} 이상). [새로 고침] 을 눌러 새 판을 받으세요`;
+  if(s.st === 'bad') return `서버 설정 오류로 저장이 막혀 있습니다 — 최소 앱 번호(min_app)가 올바르지 않습니다 (지금 값: ${JSON.stringify(s.min === undefined ? null : s.min)}). 관리자: Firebase 콘솔 settings/server_rules.min_app 을 0 이상 정수로 고치세요 (이 화면을 새로 고쳐도 풀리지 않습니다)`;
+  return '';
+}
+function minAppGate(){ const s = minAppState(); if(s.st === 'old' || s.st === 'bad'){ try { minAppBanner(); } catch(e){} throw Object.assign(new Error(minAppMsg(s)), { code: 'min-app' }); } }
+function minAppInfo(){   // 진단 한 줄(설정 › 정보 · 전환 점검 · 오류 안내에 씀)
+  const s = minAppState(); const pr = MINAPP.probe === 'yes' ? '서버 규칙 = 번호 전송' : MINAPP.probe === 'no' ? '서버 규칙 = 번호를 받지 않는 개정(번호 안 보냄)' : '서버 규칙 = 확인 전 · 확인 못 함';
+  return `앱 번호 ${APP_BUILD} (${APP_VERSION}) · 서버 최소 번호 ${s.st === 'off' ? '해당 없음(이 기기 저장)' : s.st === 'wait' ? '아직 못 읽음' : s.min === undefined ? '없음(제한 없음)' : JSON.stringify(s.min)}${s.st === 'bad' ? ' ← 설정 오류' : s.st === 'old' ? ' ← 이 화면은 옛 판' : ''} · ${pr}`;
+}
+function minAppBanner(){
+  if(typeof document === 'undefined' || !document.body) return;
+  const s = minAppState(); let b = document.getElementById('minapp-bar');
+  if(!(s.st === 'old' || s.st === 'bad')){ if(b) b.remove(); return; }
+  if(!b){ b = document.createElement('div'); b.id = 'minapp-bar';
+    b.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:99999;padding:10px 14px;display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap;font-size:13px;line-height:1.5;font-weight:600;background:#fff4e5;color:#7a3e00;border-bottom:2px solid #e08a00;box-shadow:0 2px 8px rgba(0,0,0,.15)';
+    document.body.appendChild(b); }
+  if(b.getAttribute('data-st') === s.st && b.getAttribute('data-min') === JSON.stringify(s.min === undefined ? null : s.min)) return;
+  b.setAttribute('data-st', s.st); b.setAttribute('data-min', JSON.stringify(s.min === undefined ? null : s.min)); b.textContent = '';
+  const t = document.createElement('span'); t.textContent = minAppMsg(s); b.appendChild(t);
+  if(s.st === 'old'){ const btn = document.createElement('button'); btn.type = 'button'; btn.textContent = '새로 고침'; btn.style.cssText = 'padding:6px 14px;border:1px solid #7a3e00;border-radius:6px;background:#fff;color:#7a3e00;font-weight:700;cursor:pointer';
+    btn.onclick = () => { try { location.reload(); } catch(e){} }; b.appendChild(btn); }
+  else { const btn = document.createElement('button'); btn.type = 'button'; btn.textContent = '다시 확인'; btn.style.cssText = 'padding:6px 14px;border:1px solid #7a3e00;border-radius:6px;background:#fff;color:#7a3e00;font-weight:700;cursor:pointer';
+    btn.onclick = () => { try { b.removeAttribute('data-st'); minAppBanner(); } catch(e){} }; b.appendChild(btn); }
+}
+// 서버 규칙이 앱 번호를 아는지 — 서버에 직접 물음(캐시 답은 쓰지 않음) · 같은 답은 5분 기억 · 통신 오류는 기억하지 않음
+function minAppProbe(force){
+  const fs = _ACTIVE_ADAPTER && _ACTIVE_ADAPTER._fs; if(!fs) return Promise.resolve('no');
+  if(!force && MINAPP.probe !== 'unknown' && Date.now() - MINAPP.at < MINAPP.ttl) return Promise.resolve(MINAPP.probe);
+  if(MINAPP.p) return MINAPP.p;
+  MINAPP.p = (async () => { let r = 'unknown';
+    try { await fs.collection('rules_probe').doc('r17-10').get({ source: 'server' }); r = 'yes'; }
+    catch(e){ r = /permission|insufficient/i.test(String(e && (e.code || e.message))) ? 'no' : 'unknown'; }
+    MINAPP.probe = r; MINAPP.at = r === 'unknown' ? 0 : Date.now(); MINAPP.p = null; return r; })();
+  return MINAPP.p;
+}
+async function qgAb(){ return (await minAppProbe()) === 'yes' ? { ab: APP_BUILD } : {}; }
+// 누계 문서의 op(이 누계를 바꾼 업무 문서 표시) 만들기 — 1벌(묶음 저장의 LOT·수주 누계 · 보류 변경) · op 는 저장마다 통째로 다시 씀(칸별 수정 금지 — 옛 번호가 남지 않게)
+function qgOp(col, id, isNew, ab, FV){ FV = FV || window.firebase.firestore.FieldValue; return { col, id: String(id), at: FV.serverTimestamp(), new: !!isNew, ...(ab || {}) }; }
 function qgIsLive(d){ return !!d && (d.void === undefined || d.void === null); }
 function qgAfterDoc(before, w){   // 서버 저장 뒤 문서 = 저장 전 서버 문서 + 이번에 보내는 필드
   const keys = (w.meta && Array.isArray(w.meta.keys)) ? w.meta.keys : Object.keys(w.doc || {});
@@ -8298,16 +8367,18 @@ async function _qgBuildRun(run, save){
 }
 // 보류 맞추기 (운영 중 · 관리 역할) — 보류 기록 qg_holds 1건 + 누계 한 트랜잭션 · 사유 2자 이상 · 자동 인정 없음(원장 보류가 줄었을 때 그 값으로만)
 async function qgHoldSet(plot, p, to, reason){
+  minAppGate();   // ★ v0.40.51 — 옛 판이면 서버에 보내기 전에 멈춤
   const fs = _ACTIVE_ADAPTER && _ACTIVE_ADAPTER._fs; if(!fs) throw new Error('서버 모드에서만');
   reason = String(reason || '').trim(); if(reason.length < 2) throw new Error('사유를 2자 이상 적어 주세요');
   to = Math.trunc(+to); if(!(to >= 0)) throw new Error('보류 수량 = 0 이상 정수');
   const FV = window.firebase.firestore.FieldValue; const gRef = fs.collection('qty_guard').doc('L:' + plot);
   const id = 'QH-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 6).toUpperCase(); const hRef = fs.collection('qg_holds').doc(id);
+  const AB = await qgAb();   // ★ v0.40.51
   await fs.runTransaction(async tx => { const g = await tx.get(gRef); if(!_snapLive(g)) throw new Error('서버 누계 없음');
     const o = _snapData(g); const from = (o.hold || {})[p] || 0; if(from === to) throw new Error('지금 값과 같습니다');
     // 늘리기(공급 감소)는 규칙이 이미 쓴 양을 넘지 않는지 확인 (downOk)
     tx.set(hRef, { id, k: 'L:' + plot, p, from, to, reason, by_uid: currentAuthUid() || '', by: SESSION.user || '', at: FV.serverTimestamp(), _qg: FV.serverTimestamp() });
-    tx.update(gRef, { hold: { ...(o.hold || {}), [p]: to }, ver: (+o.ver || 0) + 1, op: { col: 'qg_holds', id, at: FV.serverTimestamp(), new: true } }); });
+    tx.update(gRef, { hold: { ...(o.hold || {}), [p]: to }, ver: (+o.ver || 0) + 1, op: qgOp('qg_holds', id, true, AB, FV) }); });
   return id;
 }
 function openQgAuditModal(){
@@ -8910,7 +8981,7 @@ function enterStandby(){
     ci.innerHTML = `${_lg ? `<img src="${_lg}" alt="CI">` : ''}<span class="sb-nm">${_esc(nm)}</span>`;
   } catch(e){}
   const ver = document.getElementById('sb-ver');
-  if(ver) ver.textContent = `${APP_VERSION} · MADE BY JUNS`;
+  if(ver){ ver.textContent = `${APP_VERSION} · MADE BY JUNS`; try { ver.title = minAppInfo(); } catch(e){} }   // ★ v0.40.51 — 마우스를 올리면 앱 번호 · 서버 최소 번호 · 규칙 확인 상태
   document.getElementById('standby').classList.add('on');
   tickClock();
   _sbInitWeather();
@@ -9895,6 +9966,7 @@ function _permBlockWrite(col, id){
     if(window._wipeFreeze){ const now = Date.now(); if(now - _permToastTs > 1500){ _permToastTs = now; try { toast('서버 자료 초기화 중 — 저장이 막혀 있습니다', 'warn', 3000); } catch(e){} } return true; }   // ★ v0.40.29
     if(trialIsExpired()){ const now = Date.now(); if(now - _permToastTs > 1500){ _permToastTs = now; try { toast('체험 기간이 끝났습니다 — 보기·백업만 (설정 › 체험 정보 › 기간 변경 코드)', 'warn', 4000); } catch(e){} } return true; }   // ★ v0.40.36 · v0.40.37 (GPT 검증 4) 로그인 전에도 막음
     if(typeof SESSION === 'undefined' || !SESSION.loggedIn) return false;   // 부팅·시드·마이그레이션
+    if(minAppBlocked()){ const now = Date.now(); try { minAppBanner(); } catch(e){} if(now - _permToastTs > 1500){ _permToastTs = now; try { toast(minAppMsg(minAppState()), 'warn', 5000); } catch(e){} } return true; }   // ★ v0.40.51 (G9) — 옛 판 · 서버 최소 번호 설정 오류 = 역할과 무관하게 저장 막음(복구 지정 기기만 예외)
     if(SESSION.role === 'manager' || SESSION.role === 'vendor') return false;
     if(col === 'users') return false;                                        // last_login 등 시스템 기록
     if(col === 'settings' && SESSION.userId && id === 'prefs.' + SESSION.userId) return false;   // ★ v0.37.7 — 본인 개인 설정(prefs.{내 userId}) 만 보기 전용 화면에서도 저장 (원장 아님 · 표시 항목만 · 남의 prefs 는 예외 아님 · GPT 조건부 승인 2026-09-23)
@@ -18255,6 +18327,7 @@ function qsCloseJudge(rows, txId, o, ts){
      ③ 기준 줄에 닫힘 표시를 씀 → 서버가 확정한 뒤에만 성공을 돌려줌 (연결이 없으면 실패 = 닫지 않음 · 임시 전표 그대로)
    · 이 기기 저장: 저장소의 최신 원장을 당겨온 뒤 같은 판정 → 기준 줄에 기록 (저장소에 실제로 적혔는지 확인) */
 async function qsCloseSlip(txId, o){
+  try { minAppGate(); } catch(e){ return { error: e.message }; }   // ★ v0.40.51
   o = o || {};
   if(!txId) return { error: '전표 번호가 없습니다' };
   if(o.force && !(SESSION.role === 'manager' || SESSION.role === 'vendor')) return { error: '관리책임자만 할 수 있습니다' };
@@ -19122,6 +19195,7 @@ function qoForceClose(osId, sig){   // sig = 확인 창에 보여 준 내용의 
 //      (읽은 뒤 누가 줄을 취소·수정하면 서버가 그 트랜잭션을 다시 돌리거나 실패시킴 → 「확인한 내용과 다른 채로 닫힘」 없음 · 연결이 없으면 실패 = 닫지 않음)
 //      닫힘 표시가 서버에 확정되고 이 기기 원장에도 도착한 뒤에만 성공을 돌려줌 → 발행은 그 뒤 (서버 확정 전 발행 없음)
 async function qoForceCloseChecked(osId, sig){
+  try { minAppGate(); } catch(e){ return { error: e.message }; }   // ★ v0.40.51
   if(!(SESSION.role === 'manager' || SESSION.role === 'vendor')) return { error: '관리책임자만 할 수 있습니다' };
   if(!localLedgerFresh()) return { error: '이 기기 저장소의 최신 자료를 읽지 못했습니다 — 닫지 않았습니다 (새로고침 후 다시)' };
   const A = _ACTIVE_ADAPTER;
@@ -24212,6 +24286,7 @@ function _drawAttRestore(d, fid, by){
 const ATT_NEXT = { upload: 'active', hide: 'hidden', restore: 'active', purge: 'purged' };
 function attStateOn(){ return DB._backend === 'firestore' && typeof _ACTIVE_ADAPTER !== 'undefined' && _ACTIVE_ADAPTER && !!_ACTIVE_ADAPTER._fs; }
 async function attStateWrite(att, col, id, action){
+  minAppGate();   // ★ v0.40.51 — 옛 판이면 서버에 쓰지 않음(예외 = 부르는 쪽이 실패로 처리)
   if(!attStateOn()) return null;
   const fs = _dwFsDirect(); const FV = window.firebase.firestore.FieldValue; const TS = FV.serverTimestamp();
   const uid = (window.firebase.auth && window.firebase.auth().currentUser) ? window.firebase.auth().currentUser.uid : '';
@@ -24249,6 +24324,7 @@ function attSplit(d, st){
 }
 function attCanPurge(){ return typeof SESSION !== 'undefined' && (SESSION.role === 'manager' || SESSION.role === 'vendor'); }
 async function attPurge(col, id, a){
+  minAppGate();   // ★ v0.40.51
   if(!attCanPurge()) throw new Error('영구 삭제는 관리책임자만 할 수 있습니다');
   await attStateWrite(a, col, id, 'purge');   // ★ v0.38.33 — 상태 확정이 먼저 (서버: purged 상태 첨부만 조각 비우기 허용)
   if(a.kind === 'store') await _dwStoreDelete(a, col);   // 조각 비우기 — 용량 회수 (delete 금지 규칙과 무충돌)
@@ -24368,6 +24444,7 @@ VIEWS._drawFilesModal = (id) => VIEWS._attFilesModal('drawings', id);
 const ATT_INLINE_MAX_KB = 400;   // ★ v0.35.10 — 데모/로컬 모드 인라인 첨부 상한 (localStorage 보호)
 /* ★ v0.35.10 — 첨부 업로드 1벌 (첨부 창 · 등록 폼 드롭존 공용) — 소형 = 앱 내 저장(Firestore 분할) · 대형 = Storage · 반환 = 성공 건수 */
 async function attUploadFiles(col, id, list){
+  try { minAppGate(); } catch(e){ toast(e.message, 'warn', 5000); return 0; }   // ★ v0.40.51 — 옛 판이면 올리지 않음(조각을 서버에 직접 쓰는 경로)
   list = [...(list||[])];
   if(!list.length){ toast('파일 선택','warn'); return 0; }
   const over = list.find(f => f.size > DW_FILE_MAX_MB*1048576);
@@ -27689,7 +27766,7 @@ async function planPendCommit(opts){
   const chk = planPendCheck(); if(!chk.rows.length) return { status: 'empty', saved: 0 };
   if(chk.rows.length > PLAN_BATCH_MAX) return { status: 'blocked', saved: 0, blocked: chk.rows.length - PLAN_BATCH_MAX, rows: chk.rows, why: `한 번에 최대 ${PLAN_BATCH_MAX}건 — 목록에서 ${chk.rows.length - PLAN_BATCH_MAX}건을 빼고 확정하세요` };   // ★ v0.39.14
   if(chk.blocked) return { status: 'blocked', saved: 0, blocked: chk.blocked, rows: chk.rows };
-  if(_permBlockWrite('production_plans')) return { status: 'blocked', saved: 0, blocked: chk.rows.length, rows: chk.rows, why: '보기 전용 권한' };
+  if(_permBlockWrite('production_plans')) return { status: 'blocked', saved: 0, blocked: chk.rows.length, rows: chk.rows, why: minAppBlocked() ? minAppMsg(minAppState()) : '보기 전용 권한' };
   const seq = _planPendSeq(chk.rows);
   const moves = chk.rows.map(r => ({ id: r.id, date: r.mv.date, equipment: r.mv.equipment || '', seq: seq[r.id], ver: r.mv.ver, from: r.mv.from, at: r.mv.at }));
   const by = SESSION.user || 'system';
