@@ -1832,15 +1832,15 @@ body.ph-ui #view table.ph-cards tr.ph-grp > td{font-size:12.5px;font-weight:800;
    단일 HTML PWA. 데이터: localStorage stub (Firestore 어댑터는 §데이터레이어 참조).
    ================================================================================================= */
 
-const APP_VERSION = 'v0.40.52';
+const APP_VERSION = 'v0.40.53';
 /* ★ v0.31.5 — 물리 삭제 허용 마스터 컬렉션 (DB.remove 가드 · firestore.rules v4 와 1:1 동기)
    원장(records/lots/orders/plans/shipments/…)은 영구 불허 — voidDoc 마킹만. */
 const MASTER_DEL_COLS = ['items','bom','materials','workers','vendors','equipments','molds','defect_types','processes','drawings','expense_categories'];
-const APP_DATE    = '2026-12-28';
+const APP_DATE    = '2026-12-29';
 /* ★ v0.40.51 (G9 최소 버전 확인) — 앱 번호: 표시 버전과 따로 가는 정수 · 올릴 때마다 반드시 늘림(줄이거나 건너뛰어 되돌아가지 않음) · 1 이상
    서버 settings/server_rules.min_app(콘솔 전용 · 없음 또는 0 이상 정수 · 0 = 제한 없음)보다 작으면 이 화면은 저장을 스스로 막고, 규칙 개정 10 부터는 서버도 수량 누계 저장을 거부.
-   등록표(판 ↔ 번호): v0.40.51 = 4051 · v0.40.52 = 4052  (다음 판을 낼 때 이 표에 한 줄 추가 · 정식용 가지치기 판도 새 번호) */
-const APP_BUILD = 4052;
+   등록표(판 ↔ 번호): v0.40.51 = 4051 · v0.40.52 = 4052 · v0.40.53 = 4053  (다음 판을 낼 때 이 표에 한 줄 추가 · 정식용 가지치기 판도 새 번호) */
+const APP_BUILD = 4053;
 
 /* ★ v0.21.4 — 테마 (다크/라이트) · 로컬 전용 키 vela_theme · ★ v0.32.0 기본 light (디자인 리뉴얼)
    head 초기 스크립트가 <html data-theme> 이미 설정 · 여기선 토글/설정 UI 헬퍼만.
@@ -22426,8 +22426,13 @@ const printForm = {
 
   /* ===== ⑤ 외주 반출증 (form-os.html) — A4 = 위 A5(공급자) + 아래 A5(외주처) ===== */
   os(dispatchIds){
-    const dispatches = (dispatchIds||[]).map(id=>DB.get('os_dispatches', id)).filter(Boolean);
-    if(!dispatches.length){ toast('출력할 외주반출 없음','warn'); return; }
+    // ★ v0.40.53 — 취소된 「손 입력」 반출(os_id 없음)은 발행하지 않음: DB.get 은 취소 문서도 돌려주고, 아래의 걸러내기는 QR 반출증 줄의 취소분만 뺐음
+    //   화면이 다시 그려지면 취소된 반출의 체크·[반출증] 버튼은 사라지지만, 다시 그리기를 건너뛴 화면(이 기기 저장 방식: 창이 열려 있는 동안 다른 탭의 취소는 자료만 합침)에 남아 있던 id 로 불릴 수 있음 → 발행 함수가 직접 확인
+    //   QR 반출증 줄(os_id)은 그대로 둠 = 취소된 줄을 골라도 그 반출증을 통째로 판정하고 유효한 줄만 발행 + 「재발행 — N줄은 취소되어 뺐습니다」
+    const _pickedOs = (dispatchIds||[]).map(id=>DB.get('os_dispatches', id)).filter(Boolean);
+    const dispatches = _pickedOs.filter(x => x.os_id || !x.void);
+    const _dropN = _pickedOs.length - dispatches.length; let _addN = 0;   // 뺀 건수 안내는 발행이 정해진 뒤 한 번에(아래 _openPrint 바로 앞) — 발행이 중단되면 「빼고 발행합니다」 를 띄우지 않음
+    if(!dispatches.length){ toast(_pickedOs.length ? '선택한 반출이 취소되어 발행할 것이 없습니다' : '출력할 외주반출 없음','warn'); return; }
     // ★ v0.40.39 — QR 반출 전표(os_id) 줄이 섞여 있으면: 폰에서는 출력 안 함 · 닫지 않은 전표 = 발행 안 함 · 전표는 통째로 · 묶음 = 전표 단위(반출증 1장에 여러 줄) / 그 밖 = 예전처럼 반출 1건 1장
     const _osIds = [...new Set(dispatches.filter(x => x.os_id).map(x => x.os_id))];
     if(_osIds.length){
@@ -22438,6 +22443,7 @@ const printForm = {
       const _have = new Set(dispatches.map(x => x.id)); let _add = 0;
       DB.all('os_dispatches').forEach(x => { if(x.os_id && _osIds.includes(x.os_id) && !_have.has(x.id)){ dispatches.push(x); _have.add(x.id); _add++; } });
       if(_add) toast(`같은 반출증의 나머지 ${_add}줄을 함께 발행합니다 (반출증은 통째로)`, 'warn', 5000);
+      _addN = _add;
     }
     const _groups = []; const _byOs = {};
     dispatches.filter(x => !(x.os_id && x.void)).forEach(x => { if(x.os_id){ if(!_byOs[x.os_id]){ _byOs[x.os_id] = { slip: x, rows: [] }; _groups.push(_byOs[x.os_id]); } _byOs[x.os_id].rows.push(x); } else _groups.push({ slip: null, rows: [x] }); });
@@ -22561,6 +22567,7 @@ ${pg.gp.slip ? R.map(r => `<tr><td class="b">${_esc(r.lt.itemCode||'')} ${_esc(r
         .slip th:nth-child(6){width:12% !important}   /* 파렛트 */
       }
     `;
+    if(_dropN) toast(`취소된 반출 ${_dropN}건은 빼고 발행합니다` + (_addN ? ` · 같은 반출증의 나머지 ${_addN}줄을 함께 발행합니다` : ''), 'warn', 5000);   // ★ v0.40.53 — 안내는 한 줄뿐이라(나중 것이 앞의 것을 덮음) 두 안내를 합쳐서 마지막에
     _openPrint(`외주 반출증 ${_groups.length}장 · ${dispatches.filter(x => !(x.os_id && x.void)).length}건`, _pages.map(page).join(''), css, { formKey:'os' });
   },
 
