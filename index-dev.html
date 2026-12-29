@@ -1832,15 +1832,15 @@ body.ph-ui #view table.ph-cards tr.ph-grp > td{font-size:12.5px;font-weight:800;
    단일 HTML PWA. 데이터: localStorage stub (Firestore 어댑터는 §데이터레이어 참조).
    ================================================================================================= */
 
-const APP_VERSION = 'v0.40.53';
+const APP_VERSION = 'v0.40.54';
 /* ★ v0.31.5 — 물리 삭제 허용 마스터 컬렉션 (DB.remove 가드 · firestore.rules v4 와 1:1 동기)
    원장(records/lots/orders/plans/shipments/…)은 영구 불허 — voidDoc 마킹만. */
 const MASTER_DEL_COLS = ['items','bom','materials','workers','vendors','equipments','molds','defect_types','processes','drawings','expense_categories'];
 const APP_DATE    = '2026-12-29';
 /* ★ v0.40.51 (G9 최소 버전 확인) — 앱 번호: 표시 버전과 따로 가는 정수 · 올릴 때마다 반드시 늘림(줄이거나 건너뛰어 되돌아가지 않음) · 1 이상
    서버 settings/server_rules.min_app(콘솔 전용 · 없음 또는 0 이상 정수 · 0 = 제한 없음)보다 작으면 이 화면은 저장을 스스로 막고, 규칙 개정 10 부터는 서버도 수량 누계 저장을 거부.
-   등록표(판 ↔ 번호): v0.40.51 = 4051 · v0.40.52 = 4052 · v0.40.53 = 4053  (다음 판을 낼 때 이 표에 한 줄 추가 · 정식용 가지치기 판도 새 번호) */
-const APP_BUILD = 4053;
+   등록표(판 ↔ 번호): v0.40.51 = 4051 · v0.40.52 = 4052 · v0.40.53 = 4053 · v0.40.54 = 4054  (다음 판을 낼 때 이 표에 한 줄 추가 · 정식용 가지치기 판도 새 번호) */
+const APP_BUILD = 4054;
 
 /* ★ v0.21.4 — 테마 (다크/라이트) · 로컬 전용 키 vela_theme · ★ v0.32.0 기본 light (디자인 리뉴얼)
    head 초기 스크립트가 <html data-theme> 이미 설정 · 여기선 토글/설정 UI 헬퍼만.
@@ -3538,7 +3538,7 @@ function _fsStartSync(fs, adapter){
         const gone = chg.type === 'removed' || data === null;
         if(!isSec && !gone) (_FS_STATE.serverIds[col] = _FS_STATE.serverIds[col] || new Set()).add(String(d.id));
         if(isSec){ _secOnSnapshot(col, d.id, gone ? null : data); return; }
-        if(col === 'settings' && d.id === 'server_rules'){ try { MINAPP.snapAt = Date.now(); } catch(e){} setTimeout(() => { try { minAppBanner(); } catch(e){} }, 0); }   // ★ v0.40.51 — 서버 최소 번호가 바뀌면 바로 잠금·해제(새로 고침 없이)
+        if(col === 'settings' && d.id === 'server_rules'){ try { minAppSnap(); } catch(e){} setTimeout(() => { try { minAppBanner(); } catch(e){} }, 0); }   // ★ v0.40.51 — 서버 최소 번호가 바뀌면 바로 잠금·해제(새로 고침 없이)
         if(col === 'settings' && d.id === 'server_rules' && data && data.sec_migrated === true && !adapter._secSubbed){ adapter._secSubbed = true; setTimeout(() => SEC_COLLECTIONS.forEach(c => subscribe(c, true)), 0); }   // ★ v0.39.8 — 기존 방식(복구 기기) + 이관 완료 = 단가 문서도 구독 (권한 없으면 거부 = 단가 빈칸)
         if(gone){
           delete state[col][d.id];
@@ -8019,19 +8019,23 @@ function qgLive(){ try { if(!DB || DB._backend !== 'firestore') return false; co
    · old · bad = 저장 관문(_permBlockWrite)과 직접 쓰는 곳(minAppGate)에서 막음 + 고정 띠 · 복구 지정 기기는 예외(규칙의 복구 예외와 같음)
    · 번호 전송: 서버 규칙이 번호를 아는지(rules_probe/r17-10 이 읽히는지)를 서버에 직접 물어 본 뒤에만 { ab } — min_app 유무로 판단하지 않음(정책값과 규칙 지원은 다른 사실) · 모르면 지금과 똑같은 요청
    · 한계(SPEC §10-2 M10·M14): 번호는 앱이 적어 보내는 값 = 정직한 옛 화면을 멈추는 장치 · 누계가 붙지 않는 저장은 서버가 못 막아 이 화면 잠금이 맡음 */
-var MINAPP = { probe: 'unknown', at: 0, p: null, ttl: 5 * 60 * 1000, timeout: 4000, srv: null, snapAt: 0 };   // timeout = 규칙 확인 읽기를 기다리는 최대 시간 · srv = [다시 확인] 으로 서버에서 직접 읽은 설정({ data, at }) · snapAt = 설정 구독이 마지막으로 온 때   // probe: 'yes' 규칙이 번호를 앎 · 'no' 모름(개정 9 이하 · 거부됨) · 'unknown' 아직/통신 오류
+var MINAPP = { probe: 'unknown', at: 0, p: null, ttl: 5 * 60 * 1000, timeout: 4000, srv: null, gen: 0, rq: 0 };   // timeout = 규칙 확인 읽기를 기다리는 최대 시간 · srv = [다시 확인] 으로 서버에서 직접 읽은 설정({ data, gen }) · gen = 설정 구독이 온 횟수(세대 번호) · rq = [다시 확인] 을 시작한 횟수
+// ★ v0.40.54 — 설정 구독이 새 값을 가져올 때마다: 세대 번호를 올리고, 그 전에 직접 읽어 둔 값은 버림(구독이 다시 기준)
+//   직접 읽은 값은 「읽기를 시작한 뒤로 구독이 한 번도 오지 않았을 때」 만 씀 — 기기 시각(Date.now)으로 앞뒤를 정하지 않음(늦게 도착한 옛 응답 · 같은 밀리초 · 시계가 뒤로 간 경우)
+function minAppSnap(){ MINAPP.gen = (MINAPP.gen || 0) + 1; MINAPP.srv = null; }   // probe: 'yes' 규칙이 번호를 앎 · 'no' 모름(개정 9 이하 · 거부됨) · 'unknown' 아직/통신 오류
 function minAppState(){
   try {
     if(typeof DB === 'undefined' || !DB || DB._backend !== 'firestore' || isDemoMode()) return { st: 'off' };
     const seen = !!(_FS_STATE && _FS_STATE.srvCols && _FS_STATE.srvCols.has('settings'));
     const denied = !!(_FS_STATE && _FS_STATE.denied && _FS_STATE.denied.has && _FS_STATE.denied.has('settings'));   // ★ v0.40.52 — 이 계정이 설정을 읽지 못함(동기화 대기와 구분)
-    const sr = (MINAPP.srv && MINAPP.srv.at > MINAPP.snapAt) ? MINAPP.srv.data : DB.get('settings', 'server_rules');   // [다시 확인] 으로 직접 읽은 값이 구독보다 새것이면 그 값
-    if(!sr) return { st: seen ? 'ok' : 'wait', seen, denied };
-    if(sr.recovery_uid && sr.recovery_uid === currentAuthUid()) return { st: 'ok', seen, recovery: true };   // 복구 지정 기기 = 판정 밖
+    const direct = !!(MINAPP.srv && MINAPP.srv.gen === MINAPP.gen);   // ★ v0.40.54 — 직접 읽기를 시작한 뒤로 구독이 오지 않았을 때만 그 값(세대 번호 · 시각 비교 아님)
+    const sr = direct ? MINAPP.srv.data : DB.get('settings', 'server_rules');
+    if(!sr) return { st: seen ? 'ok' : 'wait', seen, denied, direct };
+    if(sr.recovery_uid && sr.recovery_uid === currentAuthUid()) return { st: 'ok', seen, recovery: true, denied, direct };   // 복구 지정 기기 = 판정 밖
     const m = sr.min_app;
-    if(m === undefined) return { st: 'ok', seen };
-    if(!(Number.isInteger(m) && m >= 0)) return { st: 'bad', min: m, seen };
-    return { st: m > APP_BUILD ? 'old' : 'ok', min: m, seen };
+    if(m === undefined) return { st: 'ok', seen, denied, direct };
+    if(!(Number.isInteger(m) && m >= 0)) return { st: 'bad', min: m, seen, denied, direct };
+    return { st: m > APP_BUILD ? 'old' : 'ok', min: m, seen, denied, direct };
   } catch(e){ return { st: 'off' }; }
 }
 function minAppBlocked(){ const s = minAppState().st; return s === 'old' || s === 'bad'; }
@@ -8044,11 +8048,15 @@ function minAppGate(){ const s = minAppState(); if(s.st === 'old' || s.st === 'b
 function minAppInfo(){   // 진단 한 줄(사이드바 버전 풍선말 · 전환 점검 결과)
   const s = minAppState(); const old = MINAPP.probe !== 'unknown' && Date.now() - MINAPP.at >= MINAPP.ttl;
   const pr = MINAPP.probe === 'yes' ? '서버 규칙 = 번호 전송' + (old ? '(확인한 지 5분 넘음 — 다음 저장 때 다시 확인)' : '') : MINAPP.probe === 'no' ? '서버 규칙 = 번호를 받지 않는 개정(번호 안 보냄)' + (old ? '(확인한 지 5분 넘음 — 다음 저장 때 다시 확인)' : '') : '서버 규칙 = 확인 전 · 확인 못 함';
-  return `앱 번호 ${APP_BUILD} (${APP_VERSION}) · 서버 최소 번호 ${s.st === 'off' ? '해당 없음(이 기기 저장)' : s.st === 'wait' ? (s.denied ? '읽기 거부(이 계정은 서버 설정을 읽지 못함 — 스스로 잠금이 동작하지 않음)' : '아직 못 읽음(동기화 대기)') : s.min === undefined ? '없음(제한 없음)' : JSON.stringify(s.min)}${s.st === 'bad' ? ' ← 설정 오류' : s.st === 'old' ? ' ← 이 화면은 옛 판' : ''} · ${pr}`;
+  const src = (s.st === 'off' || s.st === 'wait') ? '' : s.direct ? ' (지금 판정 = [다시 확인] 으로 서버에서 직접 읽은 값)' : s.denied ? ' ★ 설정 구독 = 읽기 거부 — 위 값은 예전에 받은 값(서버에서 바뀌어도 이 화면은 모름)' : '';   // ★ v0.40.54 — 판정에 쓴 설정의 출처 · 읽기 거부는 예전 설정이 남아 있을 때도 보임
+  return `앱 번호 ${APP_BUILD} (${APP_VERSION}) · 서버 최소 번호 ${s.st === 'off' ? '해당 없음(이 기기 저장)' : s.st === 'wait' ? (s.denied ? '읽기 거부(이 계정은 서버 설정을 읽지 못함 — 스스로 잠금이 동작하지 않음)' : '아직 못 읽음(동기화 대기)') : s.min === undefined ? '없음(제한 없음)' : JSON.stringify(s.min)}${s.st === 'bad' ? ' ← 설정 오류' : s.st === 'old' ? ' ← 이 화면은 옛 판' : ''}${src} · ${pr}`;
 }
+// ★ v0.40.54 — 진단 줄을 사이드바 버전 글자의 풍선말에 적음(띠를 그릴 때 · 규칙 확인이 끝났을 때 · 마우스를 올릴 때 그때 값으로)
+function minAppTip(){ try { const v = (typeof document !== 'undefined') && document.getElementById('sb-ver'); if(!v) return; v.title = minAppInfo();
+  if(!v._mi){ v._mi = 1; v.addEventListener('mouseenter', () => { try { v.title = minAppInfo(); } catch(e){} }); } } catch(e){} }
 function minAppBanner(){
   if(typeof document === 'undefined' || !document.body) return;
-  try { const v = document.getElementById('sb-ver'); if(v) v.title = minAppInfo(); } catch(e){}   // ★ v0.40.52 — 진단 줄을 띠와 함께 갱신
+  minAppTip();   // ★ v0.40.52 — 진단 줄을 띠와 함께 갱신(v0.40.54: minAppTip)
   const s = minAppState(); let b = document.getElementById('minapp-bar');
   if(!(s.st === 'old' || s.st === 'bad')){ if(b) b.remove(); return; }
   if(!b){ b = document.createElement('div'); b.id = 'minapp-bar';
@@ -8065,15 +8073,18 @@ function minAppBanner(){
 // ★ v0.40.52 — 서버 설정(settings/server_rules)을 서버에서 직접 다시 읽음(띠의 [다시 확인]) · 못 읽으면 지금 상태 그대로
 async function minAppRecheck(){
   const fs = _ACTIVE_ADAPTER && _ACTIVE_ADAPTER._fs; if(!fs) return false;
+  const g = MINAPP.gen, my = ++MINAPP.rq;   // ★ v0.40.54 — 시작할 때의 구독 세대 번호 · 이 확인의 순번
   try { const d = await Promise.race([fs.collection('settings').doc('server_rules').get({ source: 'server' }), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), MINAPP.timeout))]);
-    MINAPP.srv = { data: d.exists ? d.data() : null, at: Date.now() }; return true; } catch(e){ return false; }
+    if(MINAPP.gen !== g || MINAPP.rq !== my) return false;   // 읽는 동안 구독이 새 값을 가져왔거나, 더 나중에 시작한 [다시 확인] 이 있음 = 이 응답은 버림
+    MINAPP.srv = { data: d.exists ? d.data() : null, gen: g }; return true; } catch(e){ return false; }
 }
 // ★ v0.40.52 — 누계 저장이 서버에서 권한 거부됐을 때의 처리 1벌(묶음 저장 · 새 LOT 만 만드는 묶음 · 보류 변경): 규칙 확인 기억을 비우고 다시 물어,
 //   보낸 형식(번호를 실었는지 sentAb)과 지금 규칙이 어긋나면 「규칙이 방금 바뀜」 오류를 돌려줌(아니면 null = 다른 이유의 거부)
 async function qgDeniedWhy(e, sentAb){
   if(!/permission|insufficient/i.test(String((e && (e.code || e.message)) || e))) return null;
+  if(sentAb === null || sentAb === undefined) return null;   // ★ v0.40.54 — 보낸 형식을 모르는 호출 = 서버에 묻지 않음(기억도 그대로)
   MINAPP.at = 0; let now = 'unknown'; try { now = await minAppProbe(true); } catch(_){}
-  if(sentAb !== null && sentAb !== undefined && now !== 'unknown' && (now === 'yes') !== !!sentAb) return Object.assign(new Error('서버 규칙이 방금 바뀌어 이번 저장이 거부됐습니다 (저장되지 않았습니다) — 한 번 더 저장하면 됩니다'), { code: 'qg-rules-changed' });
+  if(now !== 'unknown' && (now === 'yes') !== !!sentAb) return Object.assign(new Error('서버 규칙과 이번 저장 형식이 맞지 않아 저장되지 않았습니다 — 다시 저장해 주세요 (계속 거부되면 권한과 서버 설정을 확인하세요)'), { code: 'qg-rules-changed' });   // ★ v0.40.54 — 원인을 「규칙이 방금 바뀜」 으로 단정하지 않음(첫 확인이 시간 초과였던 경우도 여기로 옴)
   return null;
 }
 // 서버 규칙이 앱 번호를 아는지 — 서버에 직접 물음(캐시 답은 쓰지 않음) · 같은 답은 5분 기억 · 통신 오류 · 시간 초과는 기억하지 않음
@@ -8084,7 +8095,7 @@ function minAppProbe(force){
   MINAPP.p = (async () => { let r = 'unknown';
     try { await Promise.race([fs.collection('rules_probe').doc('r17-10').get({ source: 'server' }), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), MINAPP.timeout))]); r = 'yes'; }   // ★ v0.40.52 — 제한 시간(느린 연결에서 저장이 무한정 기다리지 않게 · 넘으면 「모름」 = 번호 없이)
     catch(e){ r = /permission|insufficient/i.test(String(e && (e.code || e.message))) ? 'no' : 'unknown'; }
-    MINAPP.probe = r; MINAPP.at = r === 'unknown' ? 0 : Date.now(); MINAPP.p = null; return r; })();
+    MINAPP.probe = r; MINAPP.at = r === 'unknown' ? 0 : Date.now(); MINAPP.p = null; minAppTip(); return r; })();   // ★ v0.40.54 — 확인이 끝나면 진단 줄 갱신
   return MINAPP.p;
 }
 async function qgAb(){ return (await minAppProbe()) === 'yes' ? { ab: APP_BUILD } : {}; }
@@ -8998,7 +9009,7 @@ function enterStandby(){
     ci.innerHTML = `${_lg ? `<img src="${_lg}" alt="CI">` : ''}<span class="sb-nm">${_esc(nm)}</span>`;
   } catch(e){}
   const ver = document.getElementById('sb-ver');
-  if(ver){ ver.textContent = `${APP_VERSION} · MADE BY JUNS`; try { ver.title = minAppInfo(); } catch(e){} }   // ★ v0.40.51 — 마우스를 올리면 앱 번호 · 서버 최소 번호 · 규칙 확인 상태
+  if(ver){ ver.textContent = `${APP_VERSION} · MADE BY JUNS`; try { minAppTip(); } catch(e){} }   // ★ v0.40.51 — 마우스를 올리면 앱 번호 · 서버 최소 번호 · 규칙 확인 상태
   document.getElementById('standby').classList.add('on');
   tickClock();
   _sbInitWeather();
