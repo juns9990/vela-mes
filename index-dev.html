@@ -1832,15 +1832,15 @@ body.ph-ui #view table.ph-cards tr.ph-grp > td{font-size:12.5px;font-weight:800;
    단일 HTML PWA. 데이터: localStorage stub (Firestore 어댑터는 §데이터레이어 참조).
    ================================================================================================= */
 
-const APP_VERSION = 'v0.40.55';
+const APP_VERSION = 'v0.40.56';
 /* ★ v0.31.5 — 물리 삭제 허용 마스터 컬렉션 (DB.remove 가드 · firestore.rules v4 와 1:1 동기)
    원장(records/lots/orders/plans/shipments/…)은 영구 불허 — voidDoc 마킹만. */
 const MASTER_DEL_COLS = ['items','bom','materials','workers','vendors','equipments','molds','defect_types','processes','drawings','expense_categories'];
 const APP_DATE    = '2026-12-30';
 /* ★ v0.40.51 (G9 최소 버전 확인) — 앱 번호: 표시 버전과 따로 가는 정수 · 올릴 때마다 반드시 늘림(줄이거나 건너뛰어 되돌아가지 않음) · 1 이상
    서버 settings/server_rules.min_app(콘솔 전용 · 없음 또는 0 이상 정수 · 0 = 제한 없음)보다 작으면 이 화면은 저장을 스스로 막고, 규칙 개정 10 부터는 서버도 수량 누계 저장을 거부.
-   등록표(판 ↔ 번호): v0.40.51 = 4051 · v0.40.52 = 4052 · v0.40.53 = 4053 · v0.40.54 = 4054 · v0.40.55 = 4055  (다음 판을 낼 때 이 표에 한 줄 추가 · 정식용 가지치기 판도 새 번호) */
-const APP_BUILD = 4055;
+   등록표(판 ↔ 번호): v0.40.51 = 4051 · v0.40.52 = 4052 · v0.40.53 = 4053 · v0.40.54 = 4054 · v0.40.55 = 4055 · v0.40.56 = 4056  (다음 판을 낼 때 이 표에 한 줄 추가 · 정식용 가지치기 판도 새 번호) */
+const APP_BUILD = 4056;
 
 /* ★ v0.21.4 — 테마 (다크/라이트) · 로컬 전용 키 vela_theme · ★ v0.32.0 기본 light (디자인 리뉴얼)
    head 초기 스크립트가 <html data-theme> 이미 설정 · 여기선 토글/설정 UI 헬퍼만.
@@ -3573,6 +3573,7 @@ function _fsStartSync(fs, adapter){
 }
 function _fsStopSync(adapter){
   try { _FS_STATE.seenCols = null; _FS_STATE.srvCols = null; } catch(e){}   // ★ v0.40.43 — 구독을 끊으면 「도착함」 기록도 비움
+  try { minAppReset(); } catch(e){}   // ★ v0.40.56 — 구독을 끊으면(로그아웃 · 계정 바꿈) 앞 계정이 직접 읽어 둔 서버 설정 · 진행 중인 [다시 확인] · 규칙 확인 기억도 버림
   try { STATS.resync(); } catch(e){}   // ★ v0.40.43 — 구독을 끊으면 업체 설정도 비워짐 → 새 라운드가 끝날 때까지 통계 보류
   (adapter._unsubs || []).forEach(u => { try { u(); } catch(e){} });
   adapter._unsubs = []; adapter._ready = false; adapter._secSubbed = false; adapter._gen = (adapter._gen || 0) + 1; adapter._retry = {};   // ★ v0.40.33 — 다시 시도 예약 무효
@@ -8036,7 +8037,9 @@ function qgLive(){ try { if(!DB || DB._backend !== 'firestore') return false; co
 var MINAPP = { probe: 'unknown', at: 0, p: null, ttl: 5 * 60 * 1000, timeout: 4000, srv: null, gen: 0, rq: 0 };   // timeout = 규칙 확인 읽기를 기다리는 최대 시간 · srv = [다시 확인] 으로 서버에서 직접 읽은 설정({ data, gen }) · gen = 설정 구독이 온 횟수(세대 번호) · rq = [다시 확인] 을 시작한 횟수
 // ★ v0.40.54 — 설정 구독이 새 값을 가져올 때마다: 세대 번호를 올리고, 그 전에 직접 읽어 둔 값은 버림(구독이 다시 기준)
 //   직접 읽은 값은 「읽기를 시작한 뒤로 구독이 한 번도 오지 않았을 때」 만 씀 — 기기 시각(Date.now)으로 앞뒤를 정하지 않음(늦게 도착한 옛 응답 · 같은 밀리초 · 시계가 뒤로 간 경우)
-function minAppSnap(){ MINAPP.gen = (MINAPP.gen || 0) + 1; MINAPP.srv = null; }   // probe: 'yes' 규칙이 번호를 앎 · 'no' 모름(개정 9 이하 · 거부됨) · 'unknown' 아직/통신 오류
+function minAppSnap(){ MINAPP.gen = (MINAPP.gen || 0) + 1; MINAPP.srv = null; }
+// ★ v0.40.56 — 서버 구독을 끊을 때: 직접 읽은 값을 버리고(세대 번호 ↑) · 떠 있는 [다시 확인] 의 답도 버려지게(순번 ↑) · 규칙 확인 기억을 비움(다음 누계 저장 때 다시 물음)
+function minAppReset(){ minAppSnap(); MINAPP.rq = (MINAPP.rq || 0) + 1; MINAPP.probe = 'unknown'; MINAPP.at = 0; }   // probe: 'yes' 규칙이 번호를 앎 · 'no' 모름(개정 9 이하 · 거부됨) · 'unknown' 아직/통신 오류
 function minAppState(){
   try {
     if(typeof DB === 'undefined' || !DB || DB._backend !== 'firestore' || isDemoMode()) return { st: 'off' };
